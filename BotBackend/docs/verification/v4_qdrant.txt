@@ -1,0 +1,9 @@
+=== QDRANT EMBEDDING MODEL & PAYLOAD AUDIT ===
+Production Embedding Provider: app.providers.embeddings.bge_m3.BGEM3EmbeddingProvider
+Production Model Name: BAAI/bge-m3 (FlagEmbedding BGEM3FlagModel, dense vector dim: 1024 + sparse lexical weights)
+Test Model Vector Size: 4 (stub vector [0.1, 0.2, 0.3, 0.4] in memory-isolated canary collection)
+Agreed Design Specification: IDs only stored in Qdrant payload (no text); text stored in SQL Server LocalDB.
+Current Deviation: text_masked / text is stored in Qdrant point payload (document_service.py / qdrant_repository.py PAYLOAD_FIELDS). Flagged for memory encryption phase.
+
+--- RAW POINT PAYLOADS ---
+Point ID: 1 | Vector Dim: 4 | Payload: {'text': '%PDF-1.4\nConfidential payment card [REDACTED_CREDIT_CARD] and pin [REDACTED_OTP]\n%%EOF'}

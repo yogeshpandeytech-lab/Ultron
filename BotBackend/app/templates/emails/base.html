@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{ title }}</title>
+</head>
+<body style="margin:0; padding:0; background-color:#f4f6f8; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+
+  <!-- Preheader (hidden preview text in inbox) -->
+  {% if preheader %}
+  <div style="display:none; max-height:0; overflow:hidden; opacity:0;">{{ preheader }}</div>
+  {% endif %}
+
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f6f8; padding:32px 16px;">
+    <tr>
+      <td align="center">
+
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px; background-color:#ffffff; border-radius:10px; overflow:hidden; box-shadow:0 1px 3px rgba(0,0,0,0.06);">
+
+          <!-- Header / Brand bar -->
+          <tr>
+            <td style="background-color:#2563eb; padding:20px 32px;">
+              <span style="color:#ffffff; font-size:18px; font-weight:600; letter-spacing:0.3px;">
+                {{ brand_name | default("ChatBot") }}
+              </span>
+            </td>
+          </tr>
+
+          <!-- Body -->
+          <tr>
+            <td style="padding:32px;">
+
+              <h1 style="margin:0 0 16px 0; font-size:20px; line-height:28px; color:#111827; font-weight:600;">
+                {{ title }}
+              </h1>
+
+              {% if greeting %}
+              <p style="margin:0 0 12px 0; font-size:15px; line-height:24px; color:#374151;">
+                {{ greeting }}
+              </p>
+              {% endif %}
+
+              {% for line in body_lines %}
+              <p style="margin:0 0 12px 0; font-size:15px; line-height:24px; color:#374151;">
+                {{ line }}
+              </p>
+              {% endfor %}
+
+              <!-- Optional highlight box: for alerts/notifications with key-value details -->
+              {% if highlight_items %}
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+                     style="margin:20px 0; background-color:#f9fafb; border-left:4px solid {{ accent_color | default('#2563eb') }}; border-radius:4px;">
+                <tr>
+                  <td style="padding:16px 20px;">
+                    {% for item in highlight_items %}
+                    <p style="margin:0 0 8px 0; font-size:14px; line-height:20px; color:#374151;">
+                      <strong style="color:#111827;">{{ item.label }}:</strong> {{ item.value }}
+                    </p>
+                    {% endfor %}
+                  </td>
+                </tr>
+              </table>
+              {% endif %}
+
+              <!-- Optional call-to-action button -->
+              {% if button_text and button_url %}
+              <table role="presentation" cellpadding="0" cellspacing="0" style="margin:24px 0 8px 0;">
+                <tr>
+                  <td style="border-radius:6px; background-color:{{ accent_color | default('#2563eb') }};">
+                    <a href="{{ button_url }}"
+                       style="display:inline-block; padding:12px 28px; font-size:14px; font-weight:600; color:#ffffff; text-decoration:none; border-radius:6px;">
+                      {{ button_text }}
+                    </a>
+                  </td>
+                </tr>
+              </table>
+              {% endif %}
+
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="padding:20px 32px; background-color:#f9fafb; border-top:1px solid #eef0f2;">
+              <p style="margin:0; font-size:12px; line-height:18px; color:#9ca3af;">
+                {{ footer_note | default("This is an automated message — please don't reply directly to this email.") }}
+              </p>
+            </td>
+          </tr>
+
+        </table>
+
+        <p style="margin:16px 0 0 0; font-size:12px; color:#9ca3af;">
+          © {{ current_year }} {{ brand_name | default("ChatBot") }}. All rights reserved.
+        </p>
+
+      </td>
+    </tr>
+  </table>
+
+</body>
+</html>

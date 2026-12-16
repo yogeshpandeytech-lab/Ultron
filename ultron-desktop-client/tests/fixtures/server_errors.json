@@ -1,0 +1,46 @@
+{
+  "not_controller": {
+    "type": "nexus.error",
+    "error_code": "FORBIDDEN",
+    "reason": "not_controller",
+    "message": "Only authenticated controller devices may dispatch remote tasks"
+  },
+  "control_off": {
+    "type": "nexus.error",
+    "error_code": "PERMISSION_DENIED",
+    "reason": "control_off",
+    "message": "Target device has not granted 'control' permission"
+  },
+  "view_screen_off": {
+    "type": "nexus.error",
+    "error_code": "PERMISSION_DENIED",
+    "reason": "view_screen_off",
+    "message": "Target device has not granted 'view_screen' permission"
+  },
+  "target_only_confirm": {
+    "type": "nexus.error",
+    "error_code": "PERMISSION_DENIED",
+    "reason": "target_only_confirm",
+    "message": "High-risk task confirmation must come only from the target device"
+  },
+  "target_offline": {
+    "type": "nexus.error",
+    "error_code": "TARGET_OFFLINE",
+    "reason": "target_offline",
+    "message": "Paired target device is currently offline"
+  },
+  "not_paired": {
+    "type": "nexus.error",
+    "error_code": "NOT_PAIRED",
+    "reason": "not_paired",
+    "message": "Controller is not paired with an active target device"
+  },
+  "files_off": {
+    "type": "nexus.error",
+    "error_code": "PERMISSION_DENIED",
+    "reason": "files_off",
+    "message": "Target device has not granted 'files' permission",
+    "error": "PERMISSION_DENIED: Action 'file.delete' requires 'files' permission on target device.",
+    "action": "file.delete"
+  }
+}

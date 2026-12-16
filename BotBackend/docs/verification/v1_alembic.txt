@@ -1,0 +1,78 @@
+=== GIT LS-FILES VERSIONS ===
+$ git ls-files | findstr /i versions
+app/db/alembic/versions/1e4a93131f61_initial_sessions_messages_documents.py
+app/db/alembic/versions/20260923_roles_guest_user_features.py
+app/db/alembic/versions/20261101_init_personal_schemas_and_tables.py
+app/db/alembic/versions/20261102_owner_persona.py
+
+=== ALEMBIC HEADS ===
+$ .venv\Scripts\alembic.exe -c app/db/alembic.ini heads
+20261102_owner_persona (head)
+
+=== ALEMBIC HISTORY -V ===
+$ .venv\Scripts\alembic.exe -c app/db/alembic.ini history -v
+Rev: 20261102_owner_persona (head)
+Parent: 20261101_init_personal_schemas_and_tables
+Path: C:\Users\hp\Desktop\jarvesh\BotBackend\app\db\alembic\versions\20261102_owner_persona.py
+
+    add chat.owner_persona table
+    
+    Revision ID: 20261102_owner_persona
+    Revises: 20261101_init_personal_schemas_and_tables
+
+Rev: 20261101_init_personal_schemas_and_tables
+Parent: 20260923_roles_guest_user_features
+Path: C:\Users\hp\Desktop\jarvesh\BotBackend\app\db\alembic\versions\20261101_init_personal_schemas_and_tables.py
+
+    init personal schemas, tables, and owner vault
+    
+    Revision ID: 20261101_init_personal_schemas_and_tables
+    Revises: 20260923_roles_guest_user_features
+
+Rev: 20260923_roles_guest_user_features
+Parent: 1e4a93131f61
+Path: C:\Users\hp\Desktop\jarvesh\BotBackend\app\db\alembic\versions\20260923_roles_guest_user_features.py
+
+    Normalize roles and add per-user feature permissions.
+    
+    Revision ID: 20260923_roles_guest_user_features
+    Revises: 1e4a93131f61
+
+Rev: 1e4a93131f61
+Parent: <base>
+Path: C:\Users\hp\Desktop\jarvesh\BotBackend\app\db\alembic\versions\1e4a93131f61_initial_sessions_messages_documents.py
+
+    initial: schemas, users, features, sessions, messages, documents
+    
+    Revision ID: 1e4a93131f61
+    Revises: 
+    Create Date: 2026-07-22 04:56:43.464849
+
+=== CREATED BRAND-NEW EMPTY DATABASE jarvis_throwaway_v1_empty ===
+
+=== RUNNING ALEMBIC UPGRADE HEAD ===
+$ .venv\Scripts\alembic.exe -c app/db/alembic.ini -x db_url="mssql+aioodbc:///?odbc_connect=DRIVER={ODBC Driver 17 for SQL Server};SERVER=(localdb)\MSSQLLocalDB;DATABASE=jarvis_throwaway_v1_empty;Trusted_Connection=yes;" upgrade head
+--- STDOUT ---
+(empty)
+--- STDERR ---
+INFO  [alembic.runtime.migration] Context impl MSSQLImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade  -> 1e4a93131f61, initial: schemas, users, features, sessions, messages, documents
+INFO  [alembic.runtime.migration] Running upgrade 1e4a93131f61 -> 20260923_roles_guest_user_features, Normalize roles and add per-user feature permissions.
+INFO  [alembic.runtime.migration] Running upgrade 20260923_roles_guest_user_features -> 20261101_init_personal_schemas_and_tables, init personal schemas, tables, and owner vault
+INFO  [alembic.runtime.migration] Running upgrade 20261101_init_personal_schemas_and_tables -> 20261102_owner_persona, add chat.owner_persona table
+
+=== SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE FROM INFORMATION_SCHEMA.TABLES ===
+chat.owner_persona (BASE TABLE)
+chat.owner_vault (BASE TABLE)
+chat.refresh_tokens (BASE TABLE)
+chat.user_bot_chat (BASE TABLE)
+chat.users (BASE TABLE)
+client.detected_clients (BASE TABLE)
+client.emails (BASE TABLE)
+dbo.alembic_version (BASE TABLE)
+dbo.chat_messages (BASE TABLE)
+dbo.chat_sessions (BASE TABLE)
+dbo.documents (BASE TABLE)
+master.chat_roles (BASE TABLE)
+master.features (BASE TABLE)

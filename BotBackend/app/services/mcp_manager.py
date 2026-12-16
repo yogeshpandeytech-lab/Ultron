@@ -1,0 +1,836 @@
+"""MCP Client & Server Manager for dynamic external tool discovery & execution (ULT-104)."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Literal
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field
+
+logger = logging.getLogger(__name__)
+
+_SECRET_KEY_PATTERN = re.compile(
+    r"(key|token|secret|pass|auth|bearer|cred|pwd|cookie|private|signature)",
+    re.IGNORECASE,
+)
+_READ_ONLY_TOOL_PREFIXES = (
+    "get_",
+    "list_",
+    "search_",
+    "read_",
+    "fetch_",
+    "find_",
+    "query_",
+    "describe_",
+    "check_",
+    "inspect_",
+    "view_",
+    "show_",
+)
+_MUTATING_KEYWORDS = (
+    "write",
+    "create",
+    "update",
+    "edit",
+    "delete",
+    "remove",
+    "exec",
+    "run",
+    "execute",
+    "post",
+    "put",
+    "patch",
+    "send",
+    "drop",
+    "set_",
+    "modify",
+    "kill",
+)
+_SAFE_IDENT_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+
+
+def _default_storage_path() -> Path:
+    base_dir = Path(__file__).resolve().parent.parent.parent
+    data_dir = base_dir / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return data_dir / "mcp_servers.json"
+
+
+def _is_secret_key(key: str) -> bool:
+    return bool(_SECRET_KEY_PATTERN.search(key or ""))
+
+
+def mask_secret_value(value: str) -> str:
+    """Mask a secret string as '****last4' (never exposing full secret)."""
+    if not value:
+        return ""
+    if len(value) <= 4:
+        return "****"
+    return f"****{value[-4:]}"
+
+
+def _is_masked_value(value: str) -> bool:
+    return isinstance(value, str) and value.startswith("****")
+
+
+def _sanitize_ident(raw: str) -> str:
+    cleaned = _SAFE_IDENT_RE.sub("_", (raw or "").strip()).strip("_")
+    return cleaned or "unnamed"
+
+
+def make_wire_name(server_id: str, tool_name: str, used_names: set[str] | None = None) -> str:
+    """
+    Build a sanitized wire_name `mcp__<server_id>__<tool_name>` with max 64 chars
+    and deterministic collision suffixing if needed.
+    """
+    s_id = _sanitize_ident(server_id)
+    t_name = _sanitize_ident(tool_name)
+    base = f"mcp__{s_id}__{t_name}"
+    if len(base) > 64:
+        digest = hashlib.sha1(base.encode("utf-8")).hexdigest()[:6]
+        base = f"{base[:57]}_{digest}"
+
+    if used_names is None or base not in used_names:
+        return base
+
+    idx = 2
+    while True:
+        suffix = f"_{idx}"
+        candidate = f"{base[: 64 - len(suffix)]}{suffix}"
+        if candidate not in used_names:
+            return candidate
+        idx += 1
+
+
+def classify_mcp_tool_risk(
+    tool_name: str,
+    annotations: dict[str, Any] | None = None,
+    risk_override: str | None = None,
+) -> tuple[str, bool]:
+    """
+    Map an MCP tool to (risk_tier, requires_confirmation).
+    - read-only / get_* / list_* / search_* / read_* -> ("low", False)
+    - mutating/write/delete/exec tools -> ("high", True), or ("medium", True) if risk_override == "medium"
+    """
+    ann = annotations or {}
+    lower_name = (tool_name or "").strip().lower()
+
+    is_read_only = bool(ann.get("readOnlyHint")) or (
+        lower_name.startswith(_READ_ONLY_TOOL_PREFIXES)
+        and not any(kw in lower_name for kw in _MUTATING_KEYWORDS)
+    )
+
+    if is_read_only:
+        if risk_override == "high":
+            return "high", True
+        if risk_override == "medium":
+            return "medium", True
+        return "low", False
+
+    # Mutating / unknown tool
+    if risk_override == "low":
+        return "low", False
+    if risk_override == "medium":
+        return "medium", True
+    return "high", True
+
+
+class MCPServerConfig(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(default="", max_length=120)
+    transport: Literal["stdio", "sse", "streamable_http"] = "stdio"
+    enabled: bool = True
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    url: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    risk_override: Literal["low", "medium", "high"] | None = None
+    disabled_tools: list[str] = Field(default_factory=list)
+    timeout_seconds: float = Field(default=20.0, gt=0.0, le=120.0)
+
+
+class MCPToolInfo(BaseModel):
+    server_id: str
+    name: str
+    wire_name: str
+    description: str = ""
+    input_schema: dict[str, Any] = Field(default_factory=lambda: {"type": "object", "properties": {}})
+    risk_tier: Literal["low", "medium", "high"] = "high"
+    requires_confirmation: bool = True
+    enabled: bool = True
+
+
+class MCPServerStatus(BaseModel):
+    server_id: str
+    connected: bool = False
+    error: str | None = None
+    tool_count: int = 0
+    latency_ms: float | None = None
+    last_checked_at: float | None = None
+
+
+class _MCPClientProtocolError(RuntimeError):
+    pass
+
+
+class LightweightMCPClient:
+    """
+    Lightweight JSON-RPC 2.0 MCP client supporting:
+    - stdio (subprocess stdin/stdout line-delimited JSON-RPC)
+    - streamable_http (HTTP POST JSON-RPC with JSON or SSE response)
+    - sse (HTTP SSE endpoint discovery + JSON-RPC POST)
+    """
+
+    def __init__(self, config: MCPServerConfig) -> None:
+        self.config = config
+        self._req_id = 0
+
+    def _next_id(self) -> int:
+        self._req_id += 1
+        return self._req_id
+
+    async def list_tools(self) -> list[dict[str, Any]]:
+        if self.config.transport == "stdio":
+            return await self._stdio_session(method="tools/list")
+        if self.config.transport == "streamable_http":
+            return await self._http_session(method="tools/list")
+        if self.config.transport == "sse":
+            return await self._sse_session(method="tools/list")
+        raise _MCPClientProtocolError(f"Unsupported transport: {self.config.transport}")
+
+    async def call_tool(self, tool_name: str, arguments: dict[str, Any] | None = None) -> Any:
+        params = {"name": tool_name, "arguments": arguments or {}}
+        if self.config.transport == "stdio":
+            return await self._stdio_session(method="tools/call", params=params)
+        if self.config.transport == "streamable_http":
+            return await self._http_session(method="tools/call", params=params)
+        if self.config.transport == "sse":
+            return await self._sse_session(method="tools/call", params=params)
+        raise _MCPClientProtocolError(f"Unsupported transport: {self.config.transport}")
+
+    async def _stdio_session(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        if not self.config.command:
+            raise _MCPClientProtocolError("stdio transport requires 'command'")
+
+        proc_env = os.environ.copy()
+        if self.config.env:
+            proc_env.update({str(k): str(v) for k, v in self.config.env.items()})
+
+        resolved_cmd = shutil.which(self.config.command) or self.config.command
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                resolved_cmd,
+                *self.config.args,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=proc_env,
+            )
+        except NotImplementedError:
+            return await asyncio.to_thread(self._stdio_session_sync, resolved_cmd, proc_env, method, params)
+
+        async def _send(payload: dict[str, Any]) -> None:
+            assert proc.stdin is not None
+            raw = (json.dumps(payload) + "\n").encode("utf-8")
+            proc.stdin.write(raw)
+            await proc.stdin.drain()
+
+        async def _read_response(expected_id: int) -> dict[str, Any]:
+            assert proc.stdout is not None
+            deadline = time.monotonic() + self.config.timeout_seconds
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f"MCP stdio timeout waiting for response id={expected_id}")
+                line = await asyncio.wait_for(proc.stdout.readline(), timeout=remaining)
+                if not line:
+                    raise _MCPClientProtocolError("MCP stdio server closed stdout unexpectedly")
+                text = line.decode("utf-8", errors="replace").strip()
+                if not text:
+                    continue
+                try:
+                    msg = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(msg, dict) and msg.get("id") == expected_id:
+                    if "error" in msg and msg["error"] is not None:
+                        raise _MCPClientProtocolError(str(msg["error"]))
+                    return msg
+
+        try:
+            init_id = self._next_id()
+            await _send({
+                "jsonrpc": "2.0",
+                "id": init_id,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "ultron-nexus", "version": "1.0.0"},
+                },
+            })
+            await _read_response(init_id)
+            await _send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+
+            req_id = self._next_id()
+            req_payload: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
+            if params is not None:
+                req_payload["params"] = params
+            await _send(req_payload)
+            resp = await _read_response(req_id)
+            result = resp.get("result") or {}
+            if method == "tools/list":
+                return result.get("tools", [])
+            return result
+        finally:
+            try:
+                if proc.returncode is None:
+                    proc.terminate()
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    def _stdio_session_sync(
+        self,
+        resolved_cmd: str,
+        proc_env: dict[str, str],
+        method: str,
+        params: dict[str, Any] | None = None,
+    ) -> Any:
+        proc = subprocess.Popen(
+            [resolved_cmd, *self.config.args],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=proc_env,
+        )
+
+        def _send_sync(payload: dict[str, Any]) -> None:
+            assert proc.stdin is not None
+            proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+            proc.stdin.flush()
+
+        def _read_sync(expected_id: int) -> dict[str, Any]:
+            assert proc.stdout is not None
+            deadline = time.monotonic() + self.config.timeout_seconds
+            while True:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"MCP stdio timeout waiting for response id={expected_id}")
+                line = proc.stdout.readline()
+                if not line:
+                    raise _MCPClientProtocolError("MCP stdio server closed stdout unexpectedly")
+                text = line.decode("utf-8", errors="replace").strip()
+                if not text:
+                    continue
+                try:
+                    msg = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(msg, dict) and msg.get("id") == expected_id:
+                    if "error" in msg and msg["error"] is not None:
+                        raise _MCPClientProtocolError(str(msg["error"]))
+                    return msg
+
+        try:
+            init_id = self._next_id()
+            _send_sync({
+                "jsonrpc": "2.0",
+                "id": init_id,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "ultron-nexus", "version": "1.0.0"},
+                },
+            })
+            _read_sync(init_id)
+            _send_sync({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+
+            req_id = self._next_id()
+            req_payload: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
+            if params is not None:
+                req_payload["params"] = params
+            _send_sync(req_payload)
+            resp = _read_sync(req_id)
+            result = resp.get("result") or {}
+            if method == "tools/list":
+                return result.get("tools", [])
+            return result
+        finally:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    @staticmethod
+    def _parse_json_or_sse(resp: httpx.Response, expected_id: int) -> dict[str, Any]:
+        content_type = (resp.headers.get("content-type") or "").lower()
+        if "text/event-stream" in content_type:
+            for line in resp.text.splitlines():
+                if line.startswith("data:"):
+                    raw_data = line[5:].strip()
+                    if not raw_data or raw_data == "[DONE]":
+                        continue
+                    try:
+                        msg = json.loads(raw_data)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(msg, dict) and msg.get("id") == expected_id:
+                        if "error" in msg and msg["error"] is not None:
+                            raise _MCPClientProtocolError(str(msg["error"]))
+                        return msg
+            raise _MCPClientProtocolError("No matching JSON-RPC response in SSE stream")
+
+        data = resp.json()
+        if isinstance(data, dict) and data.get("error") is not None:
+            raise _MCPClientProtocolError(str(data["error"]))
+        return data if isinstance(data, dict) else {}
+
+    async def _http_session(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        if not self.config.url:
+            raise _MCPClientProtocolError("HTTP transport requires 'url'")
+
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        if self.config.headers:
+            headers.update(self.config.headers)
+
+        async with httpx.AsyncClient(timeout=self.config.timeout_seconds) as client:
+            init_id = self._next_id()
+            init_resp = await client.post(
+                self.config.url,
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": init_id,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "clientInfo": {"name": "ultron-nexus", "version": "1.0.0"},
+                    },
+                },
+            )
+            init_resp.raise_for_status()
+            session_id = init_resp.headers.get("mcp-session-id")
+            if session_id:
+                headers["mcp-session-id"] = session_id
+
+            req_id = self._next_id()
+            payload: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
+            if params is not None:
+                payload["params"] = params
+            resp = await client.post(self.config.url, headers=headers, json=payload)
+            resp.raise_for_status()
+            msg = self._parse_json_or_sse(resp, req_id)
+            result = msg.get("result") or {}
+            if method == "tools/list":
+                return result.get("tools", [])
+            return result
+
+    async def _sse_session(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        if not self.config.url:
+            raise _MCPClientProtocolError("SSE transport requires 'url'")
+        # Attempt standard HTTP JSON-RPC POST fallback if SSE endpoint is also RPC-capable,
+        # or discover POST endpoint from SSE stream.
+        headers = {"Accept": "text/event-stream"}
+        if self.config.headers:
+            headers.update(self.config.headers)
+
+        post_url = self.config.url
+        async with httpx.AsyncClient(timeout=self.config.timeout_seconds) as client:
+            try:
+                async with client.stream("GET", self.config.url, headers=headers) as sse_resp:
+                    sse_resp.raise_for_status()
+                    event_name = ""
+                    async for line in sse_resp.aiter_lines():
+                        if line.startswith("event:"):
+                            event_name = line[6:].strip()
+                        elif line.startswith("data:"):
+                            data = line[5:].strip()
+                            if event_name == "endpoint" and data:
+                                if data.startswith("http://") or data.startswith("https://"):
+                                    post_url = data
+                                else:
+                                    post_url = str(httpx.URL(self.config.url).join(data))
+                                break
+            except Exception:
+                # Fall back to direct POST on config.url
+                post_url = self.config.url
+
+            rpc_headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+            if self.config.headers:
+                rpc_headers.update(self.config.headers)
+
+            req_id = self._next_id()
+            payload: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
+            if params is not None:
+                payload["params"] = params
+            resp = await client.post(post_url, headers=rpc_headers, json=payload)
+            resp.raise_for_status()
+            msg = self._parse_json_or_sse(resp, req_id)
+            result = msg.get("result") or {}
+            if method == "tools/list":
+                return result.get("tools", [])
+            return result
+
+
+class MCPManager:
+    """
+    Manages MCP server configurations, secret masking/preservation,
+    dynamic tool discovery, risk tiering, and tool execution.
+    """
+
+    def __init__(self, storage_path: str | Path | None = None) -> None:
+        self.storage_path = Path(storage_path) if storage_path else _default_storage_path()
+        self.storage_path.parent.mkdir(parents=True, exist_ok=True)
+        self._servers: dict[str, MCPServerConfig] = {}
+        self._tools: dict[str, MCPToolInfo] = {}  # keyed by wire_name
+        self._statuses: dict[str, MCPServerStatus] = {}
+        self._load()
+
+    def _load(self) -> None:
+        if not self.storage_path.exists():
+            self._servers = {}
+            return
+        try:
+            raw = json.loads(self.storage_path.read_text(encoding="utf-8"))
+            items = raw.get("servers", []) if isinstance(raw, dict) else raw
+            loaded: dict[str, MCPServerConfig] = {}
+            for item in items:
+                cfg = MCPServerConfig.model_validate(item)
+                loaded[cfg.id] = cfg
+            self._servers = loaded
+        except Exception as exc:
+            logger.error("Failed to load MCP server config from %s: %s", self.storage_path, type(exc).__name__)
+            self._servers = {}
+
+    def _save(self) -> None:
+        payload = {"servers": [cfg.model_dump(mode="json") for cfg in self._servers.values()]}
+        tmp_path = self.storage_path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp_path.replace(self.storage_path)
+
+    @staticmethod
+    def _mask_server_config(cfg: MCPServerConfig) -> dict[str, Any]:
+        data = cfg.model_dump(mode="json")
+        data["env"] = {
+            k: (mask_secret_value(v) if _is_secret_key(k) else v)
+            for k, v in cfg.env.items()
+        }
+        data["headers"] = {
+            k: (mask_secret_value(v) if _is_secret_key(k) or k.lower() in {"authorization", "x-api-key", "cookie"} else v)
+            for k, v in cfg.headers.items()
+        }
+        return data
+
+    @staticmethod
+    def _preserve_masked_secrets(
+        incoming: dict[str, str],
+        existing: dict[str, str],
+    ) -> dict[str, str]:
+        resolved: dict[str, str] = {}
+        for k, v in incoming.items():
+            if _is_masked_value(v) and k in existing:
+                old_val = existing[k]
+                if v == mask_secret_value(old_val) or v == "****":
+                    resolved[k] = old_val
+                    continue
+            resolved[k] = v
+        return resolved
+
+    def list_servers_masked(self) -> list[dict[str, Any]]:
+        return [self._mask_server_config(cfg) for cfg in self._servers.values()]
+
+    def list_tools(self, *, enabled_only: bool = False) -> list[dict[str, Any]]:
+        tools = list(self._tools.values())
+        if enabled_only:
+            tools = [t for t in tools if t.enabled]
+        return [t.model_dump(mode="json") for t in tools]
+
+    def list_statuses(self) -> dict[str, dict[str, Any]]:
+        return {sid: st.model_dump(mode="json") for sid, st in self._statuses.items()}
+
+    def get_snapshot(self) -> dict[str, Any]:
+        return {
+            "servers": self.list_servers_masked(),
+            "tools": self.list_tools(),
+            "statuses": self.list_statuses(),
+        }
+
+    def save_servers(self, servers: list[MCPServerConfig | dict[str, Any]]) -> list[MCPServerConfig]:
+        updated: dict[str, MCPServerConfig] = {}
+        for item in servers:
+            cfg = item if isinstance(item, MCPServerConfig) else MCPServerConfig.model_validate(item)
+            existing = self._servers.get(cfg.id)
+            if existing is not None:
+                cfg.env = self._preserve_masked_secrets(cfg.env, existing.env)
+                cfg.headers = self._preserve_masked_secrets(cfg.headers, existing.headers)
+            if not cfg.name:
+                cfg.name = cfg.id
+            updated[cfg.id] = cfg
+
+        self._servers = updated
+        # Prune tools & statuses for removed servers
+        self._tools = {wn: t for wn, t in self._tools.items() if t.server_id in updated}
+        self._statuses = {sid: st for sid, st in self._statuses.items() if sid in updated}
+        self._save()
+        return list(self._servers.values())
+
+    @staticmethod
+    def parse_claude_mcp_json(raw: str | dict[str, Any]) -> list[MCPServerConfig]:
+        """Parse Claude Desktop / Claude Code `mcpServers` JSON into MCPServerConfig objects."""
+        data = json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(data, dict):
+            raise ValueError("MCP JSON must be an object.")
+        servers_obj = data.get("mcpServers") if "mcpServers" in data else data
+        if not isinstance(servers_obj, dict) or not servers_obj:
+            raise ValueError("Expected non-empty 'mcpServers' object.")
+
+        parsed: list[MCPServerConfig] = []
+        for key, entry in servers_obj.items():
+            if not isinstance(entry, dict):
+                continue
+            sid = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(key).strip().lower()).strip("_") or "mcp_server"
+            url = str(entry.get("url") or "").strip() or None
+            command = str(entry.get("command") or "").strip() or None
+            raw_type = str(entry.get("type") or entry.get("transport") or "").strip().lower()
+
+            if url:
+                if raw_type == "sse" or url.lower().endswith("/sse"):
+                    transport: Literal["stdio", "sse", "streamable_http"] = "sse"
+                else:
+                    transport = "streamable_http"
+            elif command:
+                transport = "stdio"
+            else:
+                raise ValueError(f"Server '{key}' must define either 'command' (local stdio) or 'url' (remote HTTP/SSE).")
+
+            args = [str(a) for a in (entry.get("args") or [])]
+            env = {str(k): str(v) for k, v in (entry.get("env") or {}).items()}
+            headers = {str(k): str(v) for k, v in (entry.get("headers") or {}).items()}
+            parsed.append(
+                MCPServerConfig(
+                    id=sid[:64],
+                    name=str(entry.get("name") or key)[:120],
+                    transport=transport,
+                    enabled=entry.get("enabled", not bool(entry.get("disabled", False))),
+                    command=command,
+                    args=args,
+                    env=env,
+                    url=url,
+                    headers=headers,
+                    timeout_seconds=float(entry.get("timeout_seconds") or 30.0),
+                )
+            )
+        if not parsed:
+            raise ValueError("No valid MCP server entries found in JSON.")
+        return parsed
+
+    def import_claude_json(self, raw: str | dict[str, Any]) -> list[MCPServerConfig]:
+        """Upsert servers from Claude `mcpServers` JSON while preserving existing masked secrets."""
+        incoming = self.parse_claude_mcp_json(raw)
+        merged = dict(self._servers)
+        for cfg in incoming:
+            existing = merged.get(cfg.id)
+            if existing is not None:
+                cfg.env = self._preserve_masked_secrets(cfg.env, existing.env)
+                cfg.headers = self._preserve_masked_secrets(cfg.headers, existing.headers)
+            merged[cfg.id] = cfg
+        return self.save_servers(list(merged.values()))
+
+    def _register_discovered_tools(self, server: MCPServerConfig, raw_tools: list[dict[str, Any]]) -> list[MCPToolInfo]:
+        # Remove old tools for this server
+        self._tools = {wn: t for wn, t in self._tools.items() if t.server_id != server.id}
+        used_names = set(self._tools.keys())
+        disabled_set = set(server.disabled_tools)
+
+        discovered: list[MCPToolInfo] = []
+        for raw in raw_tools:
+            t_name = str(raw.get("name") or "").strip()
+            if not t_name:
+                continue
+            wire_name = make_wire_name(server.id, t_name, used_names=used_names)
+            used_names.add(wire_name)
+
+            risk_tier, requires_confirm = classify_mcp_tool_risk(
+                t_name,
+                annotations=raw.get("annotations"),
+                risk_override=server.risk_override,
+            )
+            schema = raw.get("inputSchema") or raw.get("parameters") or {"type": "object", "properties": {}}
+            info = MCPToolInfo(
+                server_id=server.id,
+                name=t_name,
+                wire_name=wire_name,
+                description=str(raw.get("description") or f"MCP tool {t_name} from {server.id}"),
+                input_schema=schema,
+                risk_tier=risk_tier,  # type: ignore[arg-type]
+                requires_confirmation=requires_confirm,
+                enabled=t_name not in disabled_set,
+            )
+            self._tools[wire_name] = info
+            discovered.append(info)
+        return discovered
+
+    async def connect_server(self, server_id: str) -> MCPServerStatus:
+        cfg = self._servers.get(server_id)
+        if cfg is None:
+            raise KeyError(f"Unknown MCP server: {server_id}")
+
+        if not cfg.enabled:
+            self._tools = {wn: t for wn, t in self._tools.items() if t.server_id != server_id}
+            st = MCPServerStatus(server_id=server_id, connected=False, tool_count=0, last_checked_at=time.time())
+            self._statuses[server_id] = st
+            return st
+
+        t0 = time.perf_counter()
+        client = LightweightMCPClient(cfg)
+        try:
+            raw_tools = await client.list_tools()
+            discovered = self._register_discovered_tools(cfg, raw_tools)
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            st = MCPServerStatus(
+                server_id=server_id,
+                connected=True,
+                tool_count=len(discovered),
+                latency_ms=latency_ms,
+                last_checked_at=time.time(),
+            )
+            self._statuses[server_id] = st
+            return st
+        except Exception as exc:
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            err_msg = str(exc) or type(exc).__name__
+            logger.warning("MCP server '%s' connection failed: %s", server_id, type(exc).__name__)
+            st = MCPServerStatus(
+                server_id=server_id,
+                connected=False,
+                error=err_msg,
+                tool_count=0,
+                latency_ms=latency_ms,
+                last_checked_at=time.time(),
+            )
+            self._statuses[server_id] = st
+            return st
+
+    async def reconnect_all(self) -> dict[str, MCPServerStatus]:
+        server_ids = list(self._servers.keys())
+        if not server_ids:
+            return {}
+        statuses = await asyncio.gather(*(self.connect_server(sid) for sid in server_ids))
+        return {sid: st for sid, st in zip(server_ids, statuses)}
+
+    async def test_server(self, server_id: str) -> dict[str, Any]:
+        cfg = self._servers.get(server_id)
+        if cfg is None:
+            raise KeyError(f"Unknown MCP server: {server_id}")
+        t0 = time.perf_counter()
+        client = LightweightMCPClient(cfg)
+        try:
+            raw_tools = await client.list_tools()
+            discovered = self._register_discovered_tools(cfg, raw_tools)
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            self._statuses[server_id] = MCPServerStatus(
+                server_id=server_id,
+                connected=True,
+                tool_count=len(discovered),
+                latency_ms=latency_ms,
+                last_checked_at=time.time(),
+            )
+            return {
+                "ok": True,
+                "server_id": server_id,
+                "latency_ms": latency_ms,
+                "tools": [t.model_dump(mode="json") for t in discovered],
+            }
+        except Exception as exc:
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            err_msg = str(exc) or type(exc).__name__
+            self._statuses[server_id] = MCPServerStatus(
+                server_id=server_id,
+                connected=False,
+                error=err_msg,
+                tool_count=0,
+                latency_ms=latency_ms,
+                last_checked_at=time.time(),
+            )
+            return {
+                "ok": False,
+                "server_id": server_id,
+                "latency_ms": latency_ms,
+                "tools": [],
+                "error": err_msg,
+            }
+
+    def toggle_tool(self, server_id: str, tool_name: str, enabled: bool | None = None) -> bool:
+        cfg = self._servers.get(server_id)
+        if cfg is None:
+            raise KeyError(f"Unknown MCP server: {server_id}")
+
+        target_tool: MCPToolInfo | None = None
+        for t in self._tools.values():
+            if t.server_id == server_id and (t.name == tool_name or t.wire_name == tool_name):
+                target_tool = t
+                break
+
+        raw_name = target_tool.name if target_tool else tool_name
+        currently_disabled = raw_name in cfg.disabled_tools
+        new_enabled = currently_disabled if enabled is None else bool(enabled)
+
+        if new_enabled and raw_name in cfg.disabled_tools:
+            cfg.disabled_tools.remove(raw_name)
+        elif not new_enabled and raw_name not in cfg.disabled_tools:
+            cfg.disabled_tools.append(raw_name)
+
+        if target_tool is not None:
+            target_tool.enabled = new_enabled
+
+        self._save()
+        return new_enabled
+
+    def get_tool(self, wire_name: str) -> MCPToolInfo | None:
+        return self._tools.get(wire_name)
+
+    async def call_tool(self, wire_name: str, arguments: dict[str, Any] | None = None) -> Any:
+        tool = self._tools.get(wire_name)
+        if tool is None:
+            raise KeyError(f"Unknown MCP tool: {wire_name}")
+        if not tool.enabled:
+            raise RuntimeError(f"MCP tool '{wire_name}' is disabled")
+        cfg = self._servers.get(tool.server_id)
+        if cfg is None or not cfg.enabled:
+            raise RuntimeError(f"MCP server '{tool.server_id}' is not enabled")
+        client = LightweightMCPClient(cfg)
+        return await client.call_tool(tool.name, arguments or {})
+
+
+_mcp_manager_singleton: MCPManager | None = None
+
+
+def get_mcp_manager() -> MCPManager:
+    global _mcp_manager_singleton
+    if _mcp_manager_singleton is None:
+        _mcp_manager_singleton = MCPManager()
+    return _mcp_manager_singleton

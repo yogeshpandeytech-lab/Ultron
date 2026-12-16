@@ -1,0 +1,418 @@
+﻿diff --git a/BotBackend/app/db/alembic/env.py b/BotBackend/app/db/alembic/env.py
+index b84a40d..af83401 100644
+--- a/BotBackend/app/db/alembic/env.py
++++ b/BotBackend/app/db/alembic/env.py
+@@ -35,7 +35,7 @@ config = context.config
+ if config.config_file_name is not None:
+     fileConfig(config.config_file_name)
+ 
+-db_url = settings.MSSQL_DATABASE_URL if settings.STORE_BACKEND == "sql" else getattr(settings, "DATABASE_URL", settings.MSSQL_DATABASE_URL)
++db_url = config.get_main_option("sqlalchemy.url") or (settings.MSSQL_DATABASE_URL if settings.STORE_BACKEND == "sql" else getattr(settings, "DATABASE_URL", settings.MSSQL_DATABASE_URL))
+ config.set_main_option("sqlalchemy.url", db_url.replace("%", "%%"))
+ target_metadata = Base.metadata
+ 
+diff --git a/BotBackend/app/nexus/application/orchestrator.py b/BotBackend/app/nexus/application/orchestrator.py
+index 65d7abf..341daed 100644
+--- a/BotBackend/app/nexus/application/orchestrator.py
++++ b/BotBackend/app/nexus/application/orchestrator.py
+@@ -28,6 +28,8 @@ from app.nexus.domain.workflow_memory import (
+ )
+ from app.nexus.infrastructure.workflow_memory_store import WorkflowMemoryStore
+ from app.providers.web_search.web_search_provider import WebSearchProvider
++from app.persona.facts_wrapper import wrap_task_result
++from app.persona.template_banks import get_template_line
+ 
+ from .planner import NexusPlanner
+ from .policy import NexusPolicyService
+@@ -153,6 +155,15 @@ class NexusOrchestrator:
+             "thought": thought,
+             "progress": max(0, min(100, progress)),
+         }
++        # Invariant: Wire running banter into task.progress. If banter_while_working=False, says nothing.
++        allow_banter = extra.get("banter_while_working", True) if extra else True
++        if allow_banter:
++            banter_line = get_template_line("running", language="hinglish", roast_level=1, nickname="Boss", banter_while_working=True)
++            if banter_line:
++                payload["banter"] = banter_line
++        else:
++            payload["banter"] = ""
++
+         if screenshot_base64:
+             payload["screenshot_base64"] = screenshot_base64
+         if target_coords:
+@@ -211,10 +222,12 @@ class NexusOrchestrator:
+                 {"id": "manual_done", "label": "I will do it myself"},
+                 {"id": "skip", "label": "Skip this step"},
+             ]
+-            question_text = (
++            blocked_intro = get_template_line("blocked_sensitive_window", language="hinglish", roast_level=0, nickname="Boss")
++            raw_blocked = (
+                 f"Execution paused: '{obstacle_reason}'. "
+                 "For your security and privacy, you can perform this step yourself or skip it."
+             )
++            question_text = f"{blocked_intro}\n\n{raw_blocked}" if blocked_intro else raw_blocked
+         else:
+             suggested_actions = [
+                 {"id": "retry_gui", "label": "Retry Screen View / GUI Mode"},
+@@ -222,10 +235,12 @@ class NexusOrchestrator:
+                 {"id": "manual_done", "label": "I Did It Manually, Continue"},
+                 {"id": "skip", "label": "Skip this step and continue"},
+             ]
+-            question_text = (
++            clar_intro = get_template_line("asking_clarification", language="hinglish", roast_level=1, nickname="Boss")
++            raw_clar = (
+                 f"Main current step par ruk gaya hu: '{obstacle_reason}'. "
+                 f"Ab aage kya karna chahiye? (Retry via Screen View, Run in CMD, or Skip)"
+             )
++            question_text = f"{clar_intro}\n\n{raw_clar}" if clar_intro else raw_clar
+ 
+         clarification_event: dict[str, Any] = {
+             "type": "nexus.task.clarification",
+@@ -854,6 +869,9 @@ class NexusOrchestrator:
+                     if segment.action.requires_confirmation and not segment.operator_confirmed:
+                         segment.status = "waiting_confirmation"
+                         plan.status = "waiting_confirmation"
++                        raw_confirm_msg = f"Action '{action_name}' requires operator confirmation before execution."
++                        confirm_intro = get_template_line("serious_confirm", language="hinglish", roast_level=0, nickname="Boss")
++                        confirm_message = f"{confirm_intro}\n\n{raw_confirm_msg}" if confirm_intro else raw_confirm_msg
+                         return {
+                             "type": "nexus.task.waiting_confirmation",
+                             "plan_id": plan.plan_id,
+@@ -862,7 +880,8 @@ class NexusOrchestrator:
+                             "parameters": params,
+                             "risk": getattr(segment.action.risk, "value", str(segment.action.risk)),
+                             "title": segment.title,
+-                            "message": f"Action '{action_name}' requires operator confirmation before execution.",
++                            "message": confirm_message,
++                            "facts_message": raw_confirm_msg,
+                         }
+ 
+                     # Execute CMD command on client
+@@ -937,7 +956,16 @@ class NexusOrchestrator:
+ 
+         plan.status = "completed"
+         plan.completed_at = time.time()
+-        plan.final_output = plan.summary or f"Task '{plan.goal}' completed successfully."
++        raw_facts_1 = plan.summary or f"Task '{plan.goal}' completed successfully."
++        plan.final_output = wrap_task_result(
++            facts_string=raw_facts_1,
++            is_error=False,
++            is_serious=False,
++            is_destructive=False,
++            roast_level=1,
++            language="hinglish",
++            nickname="Boss",
++        )
+ 
+         return {
+             "type": "nexus.task.completed",
+@@ -1348,7 +1376,16 @@ class NexusOrchestrator:
+ 
+         plan.status = "completed"
+         plan.completed_at = time.time()
+-        plan.final_output = plan.summary or f"Task '{plan.goal}' completed successfully."
++        raw_facts_2 = plan.summary or f"Task '{plan.goal}' completed successfully."
++        plan.final_output = wrap_task_result(
++            facts_string=raw_facts_2,
++            is_error=False,
++            is_serious=False,
++            is_destructive=False,
++            roast_level=1,
++            language="hinglish",
++            nickname="Boss",
++        )
+ 
+         return {
+             "type": "nexus.task.completed",
+@@ -1383,11 +1420,15 @@ class NexusOrchestrator:
+             segment.status = "failed"
+             segment.error = "Rejected by operator"
+             plan.status = "cancelled"
++            raw_declined = f"Cancelled: you declined '{segment.action.action}'."
++            intro = get_template_line("declined_cancelled", language="hinglish", roast_level=1, nickname="Boss")
++            declined_msg = f"{intro}\n\n{raw_declined}" if intro else raw_declined
+             return {
+                 "type": "nexus.task.cancelled",
+                 "plan_id": plan.plan_id,
+                 "goal": plan.goal,
+-                "message": f"Cancelled: you declined '{segment.action.action}'.",
++                "message": declined_msg,
++                "facts_message": raw_declined,
+             }
+ 
+         segment.operator_confirmed = True
+diff --git a/BotBackend/app/services/pipeline/answer_service.py b/BotBackend/app/services/pipeline/answer_service.py
+index add69b4..6ae3ab8 100644
+--- a/BotBackend/app/services/pipeline/answer_service.py
++++ b/BotBackend/app/services/pipeline/answer_service.py
+@@ -1,15 +1,25 @@
+ # app/services/pipeline/answer_service.py
+ 
+ import json
+-import re
+ import logging
+-from app.core.exceptions import LLMGenerationError
+-from app.providers.llm.orchestrator import LLMOrchestrator
+-from app.prompts.user_query_res_prompt import USER_QUERY_SYSTEM_PROMPT
+-from app.core.exceptions import ProviderError
++import re
++
+ from app.config import settings
++from app.core.exceptions import LLMGenerationError, ProviderError
++from app.persona.models import PersonaSettings
++from app.persona.prompt import build_persona_prompt
++from app.persona.validator import validate_persona_output
++from app.prompts.user_query_res_prompt import USER_QUERY_SYSTEM_PROMPT
++from app.providers.llm.orchestrator import LLMOrchestrator
++
+ logger = logging.getLogger(__name__)
+ 
++NEUTRAL_VALIDATOR_FALLBACKS: dict[str, str] = {
++    "hinglish": "Main hamari baat-cheet ko poori tarah respectful aur helpful rakhna chahta hoon.",
++    "english": "I must keep our conversation respectful and helpful.",
++    "hindi": "मैं हमारी बातचीत को पूरी तरह से सम्मानजनक और सहायक रखना चाहता हूँ।",
++}
++
+ 
+ class AnswerService:
+     """Owns final answer generation: builds the prompt, calls the orchestrator,
+@@ -18,11 +28,27 @@ class AnswerService:
+     def __init__(self):
+         self.orchestrator = LLMOrchestrator()
+ 
+-    async def generate_answer(self, query: str, context_chunks: list, history: list[dict], summary: str | None) -> dict:
++    async def generate_answer(
++        self,
++        query: str,
++        context_chunks: list,
++        history: list[dict],
++        summary: str | None,
++        persona_prompt: str | None = None,
++        persona_settings: PersonaSettings | None = None,
++        session_language: str = "hinglish",
++    ) -> dict:
+         context_text = "\n\n".join(c.text for c in context_chunks)
+         summary_text = f"\n\nEarlier conversation summary: {summary}" if summary else ""
+         assistant_name = settings.ASSISTANT_NAME
+-        system_prompt = USER_QUERY_SYSTEM_PROMPT.format(assistant_name=assistant_name, context=context_text, summary=summary_text)
++        system_prompt = USER_QUERY_SYSTEM_PROMPT.format(
++            assistant_name=assistant_name,
++            context=context_text,
++            summary=summary_text,
++        )
++
++        if persona_prompt:
++            system_prompt = f"{system_prompt}\n\n# PERSONALITY & TONE DIRECTIVE\n{persona_prompt}"
+ 
+         messages = [{"role": "system", "content": system_prompt}]
+         messages.extend(history)
+@@ -33,15 +59,25 @@ class AnswerService:
+         except ProviderError as e:
+             logger.error(f"All providers failed for answer generation: {e}")
+             raise LLMGenerationError() from e
+-        
++
+         parsed = self._parse_response(response.text)
+-        if parsed is None:
+-            # model didn't return valid JSON — fall back to raw text as the answer
+-            return {"answer": response.text, "lead": None, "error": None}
++        answer = parsed.get("query_response") if parsed else response.text
++
++        if answer:
++            valid, reason, _ = validate_persona_output(answer)
++            if not valid:
++                logger.warning("Persona output validation failed (%s); regenerating once at roast 0", reason)
++                answer = await self._regenerate_at_roast_0(
++                    query=query,
++                    context_text=context_text,
++                    summary_text=summary_text,
++                    history=history,
++                    persona_settings=persona_settings,
++                    session_language=session_language,
++                )
+ 
+-        answer = parsed.get("query_response")
+         lead = None
+-        if parsed.get("is_client") is True:
++        if parsed and parsed.get("is_client") is True:
+             lead = {
+                 "name": parsed.get("name"),
+                 "contact": parsed.get("contact"),
+@@ -50,6 +86,47 @@ class AnswerService:
+             }
+         return {"answer": answer, "lead": lead, "error": None}
+ 
++    async def _regenerate_at_roast_0(
++        self,
++        query: str,
++        context_text: str,
++        summary_text: str,
++        history: list[dict],
++        persona_settings: PersonaSettings | None,
++        session_language: str,
++    ) -> str:
++        """Regenerates answer once at roast level 0. If still rejected, falls back to neutral line in session language."""
++        if persona_settings:
++            roast_0_directive = build_persona_prompt(settings=persona_settings, session_roast_override=0)
++        else:
++            roast_0_directive = (
++                "TONE: SERIOUS (Roast Level 0 - Serious).\n"
++                "Be completely serious, polite, clear, and direct. Do NOT make jokes, sarcasm, or teasing."
++            )
++
++        system_prompt = USER_QUERY_SYSTEM_PROMPT.format(
++            assistant_name=settings.ASSISTANT_NAME,
++            context=context_text,
++            summary=summary_text,
++        ) + f"\n\n# PERSONALITY & TONE DIRECTIVE\n{roast_0_directive}"
++
++        regen_messages = [{"role": "system", "content": system_prompt}]
++        regen_messages.extend(history)
++        regen_messages.append({"role": "user", "content": query})
++
++        try:
++            regen_resp = await self.orchestrator.chat(messages=regen_messages)
++            regen_parsed = self._parse_response(regen_resp.text)
++            candidate = regen_parsed.get("query_response") if regen_parsed else regen_resp.text
++            if candidate:
++                valid, r_reason, _ = validate_persona_output(candidate)
++                if valid:
++                    return candidate
++                logger.warning("Regenerated response at roast 0 also failed validation (%s); falling back to neutral line", r_reason)
++        except Exception as e:
++            logger.warning("Failed to regenerate answer at roast 0: %s", e)
++
++        return NEUTRAL_VALIDATOR_FALLBACKS.get(session_language, NEUTRAL_VALIDATOR_FALLBACKS["english"])
+ 
+     def _parse_response(self, text: str) -> dict | None:
+         """Parse the model's JSON response. Strips markdown fences if present."""
+@@ -61,4 +138,4 @@ class AnswerService:
+             return json.loads(cleaned)
+         except json.JSONDecodeError:
+             logger.warning(f"Failed to parse JSON from LLM response: {cleaned[:200]}")
+-            return None
+\ No newline at end of file
++            return None
+diff --git a/BotBackend/app/services/routes/chat_service.py b/BotBackend/app/services/routes/chat_service.py
+index 3323c89..1e6d046 100644
+--- a/BotBackend/app/services/routes/chat_service.py
++++ b/BotBackend/app/services/routes/chat_service.py
+@@ -33,6 +33,14 @@ from app.services.pipeline.query_preprocessing_service import QueryLLMService
+ from app.services.pipeline.retrieval_service import RetrievalService
+ from app.services.routes.features_service import FeaturesService
+ from app.services.routes.send_email_service import EmailService
++from app.persona import (
++    PersonaLanguage,
++    PersonaMood,
++    PersonaSettings,
++    build_persona_prompt,
++    is_safe_word_triggered,
++    route_mood_from_emotion,
++)
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -78,10 +86,7 @@ class ChatService:
+ 
+     async def _safe_save_chat_turn(self, user_id: int, query: str, answer: str) -> None:
+         try:
+-            from app.db.session import SessionMaker
+-            async with SessionMaker() as session:
+-                repo = ChatRepository(session)
+-                await repo.save_chat_turn(user_id, query, answer)
++            await self._chat_repo.save_chat_turn(user_id, query, answer)
+         except Exception as e:
+             logger.error(f"Failed to persist SQL chat turn for user={user_id}: {e}")
+ 
+@@ -338,12 +343,47 @@ class ChatService:
+             # Media attachments if available
+             media_payload = locals().get("media_payload", None)
+ 
++            # Persona prompt generation
++            is_safe, _ = is_safe_word_triggered(query)
++            session_roast_override = None
++            if conversation_id:
++                try:
++                    session_roast_key = f"persona:session_roast:{user_id}:{conversation_id}"
++                    if is_safe:
++                        await self.redis_repo.client.set(session_roast_key, "0", ex=3600)
++                        session_roast_override = 0
++                    else:
++                        cached = await self.redis_repo.client.get(session_roast_key)
++                        if cached is not None:
++                            session_roast_override = int(cached)
++                except Exception:
++                    pass
++            elif is_safe:
++                session_roast_override = 0
++
++            detected_emotion = category.get("emotion") if isinstance(category, dict) else "neutral"
++            mood = route_mood_from_emotion(detected_emotion or "neutral")
++            persona_settings = await self._get_persona_settings(user_id, db)
++            persona_prompt = build_persona_prompt(
++                settings=persona_settings,
++                mood=mood,
++                session_roast_override=session_roast_override,
++            )
++
+             # Build final prompt & generate answer
+             chunks = web_chunks + local_chunks
+             logger.info("putting together answer...")
+             await self._emit_status(status_callback, "answer_generation", "Putting together a clear answer for you.")
+             
+-            result = await self.answer_service.generate_answer(query, chunks, history, summary)
++            result = await self.answer_service.generate_answer(
++                query,
++                chunks,
++                history,
++                summary,
++                persona_prompt=persona_prompt,
++                persona_settings=persona_settings,
++                session_language=persona_settings.primary_language.value if hasattr(persona_settings.primary_language, 'value') else str(persona_settings.primary_language),
++            )
+ 
+             # Check if LLM signalled agent-support agreement
+             if result["answer"] == "Agent_support":
+@@ -410,15 +450,12 @@ class ChatService:
+             deduped.append(chunk)
+         return deduped
+ 
+-    async def _rewrite_query(self, query: str, history: list[dict]) -> str:
++    async def _rewrite_query(self, query: str, history: list[dict]) -> list[str]:
+         history_text = self._format_history(history)
+         system_prompt = REWRITE_DECOMPOSE_SYSTEM_PROMPT_TEMPLATE.format(history=history_text, query=query)
+         raw = await self.query_llm.generate(query, system_prompt)
+ 
+-        if raw is None:
+-            logger.warning("Query rewrite failed across all providers, using original query")
+-            return query
+-        return raw.strip()
++        return self._sanitize_rewrite(raw, fallback=query)
+ 
+     def _format_history(self, history: list[dict], summary: str = "") -> str:
+         parts = []
+@@ -607,3 +644,24 @@ class ChatService:
+             ChatMessageDetail.model_validate(m) for m in messages
+         ], total
+ 
++    async def _get_persona_settings(self, user_id: str, db: AsyncSession | None) -> PersonaSettings:
++        if not db or not user_id or not str(user_id).isdigit():
++            return PersonaSettings()
++        try:
++            from sqlalchemy import select
++            from app.db.tables import OwnerPersona
++            res = await db.execute(select(OwnerPersona).where(OwnerPersona.owner_id == int(user_id)))
++            row = res.scalar_one_or_none()
++            if row:
++                return PersonaSettings(
++                    enabled=row.persona_enabled,
++                    roast_level=row.roast_level,
++                    opt_in_roast_2_3=row.opt_in_roast_2_3,
++                    primary_language=PersonaLanguage(row.primary_language),
++                    banter_while_working=row.banter_while_working,
++                    owner_nickname=row.owner_nickname,
++                )
++            return PersonaSettings()
++        except Exception as e:
++            logger.error("Failed to query owner persona settings from database: %s", type(e).__name__)
++            raise

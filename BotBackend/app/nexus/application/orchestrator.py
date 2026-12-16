@@ -1,0 +1,3045 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+from typing import Any
+from uuid import UUID
+
+from app.core.sanitizer import mask_secrets
+from app.nexus.domain.actions import (
+    NexusAction,
+    NexusCommand,
+)
+from app.nexus.domain.enums import (
+    NexusCommandStatus,
+)
+from app.nexus.domain.events import (
+    NexusCommandRequested,
+    NexusCommandResult,
+)
+from app.nexus.domain.segmented_plan import (
+    SegmentedTaskPlan,
+    TaskSegment,
+)
+from app.nexus.domain.workflow_memory import (
+    WorkflowProcedure,
+)
+from app.nexus.infrastructure.workflow_memory_store import WorkflowMemoryStore
+from app.providers.web_search.web_search_provider import WebSearchProvider
+from app.persona.facts_wrapper import wrap_task_result
+from app.persona.template_banks import get_template_line
+
+from .change_gate import ScreenChangeGate, compute_elements_signature
+from .code_agent import CodeAgent
+from .fast_router import FastIntentRouter
+from .frame_ring import FrameRingBuffer
+from .planner import NexusPlanner
+from .policy import NexusPolicyService
+from .stream_guard import StreamChunk, StreamGuard, parse_stream_command
+from .ui_grounding import (
+    UiElement,
+    annotate_ui_elements,
+    find_element_by_query,
+    format_for_prompt,
+    parse_elements,
+    rank_elements,
+    resolve_target,
+)
+
+logger = logging.getLogger(__name__)
+
+RE_SENSITIVE_TITLES = re.compile(
+    r"\b(?:1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|enpass|nordpass|keeper|passwords?|"
+    r"chase|paypal|wells\s+fargo|bank\s+of\s+america|hdfc|icici|sbi|citibank|stripe|barclays|hsbc|venmo|"
+    r"authenticator|authy|yubikey|duo\s+mobile|"
+    r"outlook|thunderbird|mailspring|protonmail)\b",
+    re.IGNORECASE,
+)
+
+
+def _normalize_proc_name(proc_name: str) -> str:
+    p = (proc_name or "").strip().lower()
+    if p.endswith(".exe"):
+        p = p[:-4]
+    return p
+
+
+def is_sensitive_window(
+    foreground_title: str,
+    process_name: str,
+    allowlist: list[str | dict[str, Any]] | None = None,
+    denylist: list[str] | None = None,
+) -> bool:
+    """
+    Evaluates whether a foreground window is sensitive.
+    The owner's allow-list and deny-list form the single source of truth:
+    1. Custom denylist takes absolute precedence (always blocked).
+    2. Allow-list entries must be structured {process, optional title_regex}.
+       Process must match EXACTLY (case-insensitive, ignoring .exe). Title is only
+       an additional condition; a title alone NEVER allows anything.
+    3. RE_SENSITIVE_TITLES provides the default deny set (defense-in-depth).
+    """
+    fg = foreground_title or ""
+    proc = process_name or ""
+    combined = f"{proc} {fg}".lower()
+
+    # 1. Denylist check
+    for d in (denylist or []):
+        if d and str(d).lower() in combined:
+            return True
+
+    # 2. Allowlist check (Process must match EXACTLY; title alone NEVER allows)
+    norm_proc = _normalize_proc_name(proc)
+    for entry in (allowlist or []):
+        if isinstance(entry, dict):
+            allow_proc = entry.get("process", "")
+            title_regex = entry.get("title_regex")
+        elif isinstance(entry, str):
+            allow_proc = entry
+            title_regex = None
+        else:
+            continue
+
+        if allow_proc and _normalize_proc_name(allow_proc) == norm_proc:
+            # Process matches exactly! If title_regex provided, verify it too
+            if title_regex:
+                try:
+                    if re.search(title_regex, fg, re.IGNORECASE):
+                        return False
+                except re.error:
+                    continue
+            else:
+                return False
+
+    # 3. Default deny set
+    return bool(RE_SENSITIVE_TITLES.search(fg)) or bool(RE_SENSITIVE_TITLES.search(proc))
+
+
+class NexusOrchestrator:
+
+    def __init__(
+        self,
+        planner: NexusPlanner,
+        policy: NexusPolicyService,
+        repository,
+        transport,
+        workflow_memory: WorkflowMemoryStore | None = None,
+        web_search_provider: WebSearchProvider | None = None,
+        vision_analyze: Any | None = None,
+        persona_settings_provider: Any | None = None,
+    ) -> None:
+
+        self.planner = planner
+        self.policy = policy
+        self.repository = repository
+        self.transport = transport
+        self.workflow_memory = workflow_memory or WorkflowMemoryStore()
+        self.web_search_provider = web_search_provider or WebSearchProvider()
+        self.vision_analyze = vision_analyze
+        self.persona_settings_provider = persona_settings_provider
+        self.fast_router = FastIntentRouter()
+        self.code_agent = CodeAgent()
+        self._active_plans: dict[str, SegmentedTaskPlan] = {}
+        self._paused_executions: dict[str, dict[str, Any]] = {}
+        self._running_async_tasks: dict[str, asyncio.Task] = {}
+        self._aborted_plans: set[str] = set()
+        self._aborted_users: set[str] = set()
+
+    def _get_plan_persona_params(self, plan: Any | None) -> dict[str, Any]:
+        default_params = {
+            "persona_enabled": True,
+            "roast_level": 1,
+            "language": "hinglish",
+            "nickname": "Boss",
+            "banter_while_working": True,
+        }
+        if not plan or not getattr(plan, "persona_settings", None):
+            return default_params
+
+        ps = plan.persona_settings
+        if hasattr(ps, "enabled"):
+            enabled = ps.enabled
+            base_roast = ps.roast_level
+            opt_in = ps.opt_in_roast_2_3
+            lang = getattr(ps.primary_language, "value", str(ps.primary_language))
+            nick = ps.owner_nickname
+            banter = ps.banter_while_working
+        elif isinstance(ps, dict):
+            enabled = ps.get("enabled", ps.get("persona_enabled", True))
+            base_roast = ps.get("roast_level", 1)
+            opt_in = ps.get("opt_in_roast_2_3", False)
+            lang = ps.get("primary_language", ps.get("language", "hinglish"))
+            if hasattr(lang, "value"):
+                lang = lang.value
+            nick = ps.get("owner_nickname", ps.get("nickname", "Boss"))
+            banter = ps.get("banter_while_working", True)
+        else:
+            return default_params
+
+        override = getattr(plan, "session_roast_override", None)
+        effective_roast = base_roast
+        if override is not None:
+            effective_roast = min(effective_roast, override)
+        if effective_roast > 1 and not opt_in:
+            effective_roast = 1
+        effective_roast = max(0, min(3, effective_roast))
+
+        return {
+            "persona_enabled": bool(enabled),
+            "roast_level": effective_roast,
+            "language": str(lang).lower(),
+            "nickname": str(nick),
+            "banter_while_working": bool(banter),
+        }
+
+    async def _send_progress(
+        self,
+        user_id: str,
+        task_id: str,
+        *,
+        step: str,
+        mode: str = "cmd",
+        thought: str = "",
+        progress: int = 50,
+        screenshot_base64: str | None = None,
+        target_coords: dict[str, Any] | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        """Emits real-time time-to-time feedback to the operator for both CMD and Screen View modes."""
+        payload: dict[str, Any] = {
+            "type": "task.progress",
+            "task_id": task_id,
+            "step": step,
+            "mode": mode,
+            "thought": thought,
+            "progress": max(0, min(100, progress)),
+        }
+        # Invariant: Wire running banter into task.progress. If banter_while_working=False or roast_level=0
+        # or task is informational/web research, keep progress telemetry crisp with zero canned jokes.
+        plan_obj = self._active_plans.get(task_id)
+        p_params = self._get_plan_persona_params(plan_obj)
+        is_info_plan = bool(
+            plan_obj
+            and any(
+                seg.action.action in {"web.search", "web.fetch", "web.search_agent", "ui.guide", "ui.navigate"}
+                for seg in getattr(plan_obj, "segments", [])
+            )
+        )
+        allow_banter = (
+            p_params["banter_while_working"]
+            and p_params["persona_enabled"]
+            and p_params["roast_level"] > 0
+            and not is_info_plan
+        )
+        if extra and "banter_while_working" in extra:
+            allow_banter = allow_banter and bool(extra["banter_while_working"])
+        if allow_banter:
+            banter_line = get_template_line(
+                "running",
+                language=p_params["language"],
+                roast_level=p_params["roast_level"],
+                nickname=p_params["nickname"],
+                banter_while_working=True,
+            )
+            if banter_line:
+                payload["banter"] = banter_line
+        else:
+            payload["banter"] = ""
+
+        if screenshot_base64:
+            payload["screenshot_base64"] = screenshot_base64
+        if target_coords:
+            payload["target_coords"] = target_coords
+        if extra:
+            payload.update(extra)
+
+        try:
+            await self.transport.send_to_user(user_id, payload)
+        except Exception as e:
+            logger.debug("Failed to dispatch progress event: %s", e)
+
+    async def _ask_operator_clarification(
+        self,
+        *,
+        plan: SegmentedTaskPlan,
+        turn: int,
+        step_idx: int,
+        thought: str,
+        screenshot_base64: str | None,
+        phys_w: int,
+        phys_h: int,
+        action_history: list[dict[str, Any]],
+        gui_goal: str,
+        reason: str | None = None,
+        is_sensitive_pause: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Invoked when the agent gets stuck, encounters an obstacle, or cannot locate
+        the target element. Pauses execution and asks the operator for direction from
+        the current step forward.
+        """
+        plan.status = "waiting_clarification"
+        obstacle_reason = reason or thought or "Agent is unable to locate required UI element or proceed automatically."
+
+        self._paused_executions[plan.plan_id] = {
+            "turn": turn,
+            "step_idx": step_idx,
+            "last_screenshot_b64": screenshot_base64,
+            "phys_w": phys_w,
+            "phys_h": phys_h,
+            "action_history": action_history,
+            "gui_goal": gui_goal,
+            "plan": plan,
+        }
+
+        step_title = f"Phase {turn + 1}: Action Obstacle"
+        if plan.segments and step_idx <= len(plan.segments):
+            step_title = plan.segments[step_idx - 1].title
+
+        is_blocked_pause = is_sensitive_pause or any(
+            w in obstacle_reason.lower() for w in ["sensitive", "protected", "privacy", "indeterminate"]
+        )
+        p_params = self._get_plan_persona_params(plan)
+        if is_blocked_pause:
+            suggested_actions = [
+                {"id": "manual_done", "label": "I will do it myself"},
+                {"id": "skip", "label": "Skip this step"},
+            ]
+            blocked_intro = (
+                get_template_line("blocked_sensitive_window", language=p_params["language"], roast_level=0, nickname=p_params["nickname"])
+                if p_params["persona_enabled"]
+                else ""
+            )
+            raw_blocked = (
+                f"Execution paused: '{obstacle_reason}'. "
+                "For your security and privacy, you can perform this step yourself or skip it."
+            )
+            question_text = f"{blocked_intro}\n\n{raw_blocked}" if blocked_intro else raw_blocked
+        else:
+            suggested_actions = [
+                {"id": "retry_gui", "label": "Retry Screen View / GUI Mode"},
+                {"id": "try_cmd", "label": "Execute via CMD / CLI"},
+                {"id": "manual_done", "label": "I Did It Manually, Continue"},
+                {"id": "skip", "label": "Skip this step and continue"},
+            ]
+            clar_intro = (
+                get_template_line("asking_clarification", language=p_params["language"], roast_level=p_params["roast_level"], nickname=p_params["nickname"])
+                if p_params["persona_enabled"]
+                else ""
+            )
+            raw_clar = (
+                f"Main current step par ruk gaya hu: '{obstacle_reason}'. "
+                f"Ab aage kya karna chahiye? (Retry via Screen View, Run in CMD, or Skip)"
+            )
+            question_text = f"{clar_intro}\n\n{raw_clar}" if clar_intro else raw_clar
+
+        clarification_event: dict[str, Any] = {
+            "type": "nexus.task.clarification",
+            "plan_id": plan.plan_id,
+            "is_stuck": True,
+            "current_step": {
+                "index": step_idx,
+                "title": step_title,
+                "description": obstacle_reason,
+            },
+            "reason": obstacle_reason,
+            "screenshot_base64": screenshot_base64,
+            "question": question_text,
+            "evaluation": {
+                "is_ready": False,
+                "completeness_percentage": max(10, min(90, int(((turn + 1) / 12) * 100))),
+                "known_parameters": {},
+                "missing_parameters": [],
+                "clarification_questions": [question_text],
+                "message": f"Agent is stuck at step {step_idx}: {obstacle_reason}. Please guide how to proceed.",
+            },
+            "suggested_actions": suggested_actions,
+        }
+
+        await self._send_progress(
+            plan.user_id,
+            plan.plan_id,
+            mode="gui",
+            step=f"PAUSED: {obstacle_reason}. Awaiting operator direction...",
+            thought="Encountered roadblock. Requesting guidance from operator...",
+            progress=int(((turn + 1) / 12) * 100),
+            screenshot_base64=screenshot_base64,
+        )
+
+        await self.transport.send_to_user(plan.user_id, clarification_event)
+        return clarification_event
+
+    # ========================================================
+    # CREATE COMMAND
+    # ========================================================
+
+    async def create_command(
+        self,
+        *,
+        user_id: str,
+        query: str,
+    ) -> NexusCommand | None:
+
+        action = await self.planner.plan(
+            query
+        )
+
+        # Normal chat request.
+        if action is None:
+            return None
+
+        return await self.create_command_for_action(user_id=user_id, action=action)
+
+    async def create_command_for_action(
+        self,
+        *,
+        user_id: str,
+        action: NexusAction,
+        requires_screenshot: bool = False,
+        pre_confirmed: bool = False,
+    ) -> NexusCommand:
+        if str(user_id) in self._aborted_users:
+            raise RuntimeError(f"Cannot dispatch command for aborted user {user_id}")
+        now = time.time()
+        validated = self.policy.validate(action)
+        if requires_screenshot:
+            validated.requires_screenshot = True
+
+        # `pre_confirmed`: the operator already approved this exact step in the UI.
+        needs_confirmation = validated.requires_confirmation and not pre_confirmed
+        status = NexusCommandStatus.WAITING_CONFIRMATION if needs_confirmation else NexusCommandStatus.SENT
+        cmd = NexusCommand(
+            user_id=user_id,
+            action=validated,
+            status=status,
+            created_at=now,
+            expires_at=now + 300,
+        )
+
+        if needs_confirmation:
+            await self.repository.create_confirmation(str(cmd.id))
+
+        await self.repository.save_command(
+            str(cmd.id),
+            cmd.model_dump(mode="json"),
+            created_at=now,
+        )
+
+        if status == NexusCommandStatus.SENT:
+            await self._dispatch(cmd)
+
+        return cmd
+
+    # ========================================================
+    # DISPATCH
+    # ========================================================
+
+    async def _dispatch(
+        self,
+        command: NexusCommand,
+    ) -> None:
+        if str(command.user_id) in self._aborted_users:
+            logger.info("Dropping dispatch for command %s: user %s aborted", command.id, command.user_id)
+            return
+
+        event = NexusCommandRequested(
+            command_id=command.id,
+            user_id=command.user_id,
+            action=command.action.action,
+            parameters=command.action.parameters,
+            requires_confirmation=(
+                command.action.requires_confirmation
+            ),
+            requires_screenshot=(
+                command.action.requires_screenshot
+            ),
+        )
+
+        await self.transport.send_to_user(
+            command.user_id,
+            event.model_dump(mode="json"),
+        )
+
+    # ========================================================
+    # CONFIRM
+    # ========================================================
+
+    async def confirm_command(
+        self,
+        *,
+        authenticated_user_id: str,
+        command_id: UUID,
+    ) -> NexusCommand:
+
+        command = await self._get_owned_command(
+            authenticated_user_id,
+            command_id,
+        )
+
+        if command.status != (
+            NexusCommandStatus.WAITING_CONFIRMATION
+        ):
+            raise ValueError(
+                f"Command is not waiting for confirmation: "
+                f"{command.status.value}"
+            )
+
+        pending = (
+            await self.repository
+            .is_confirmation_pending(
+                str(command.id)
+            )
+        )
+
+        if not pending:
+            command.status = (
+                NexusCommandStatus.EXPIRED
+            )
+
+            await self._save(command)
+
+            raise ValueError(
+                "Command confirmation has expired"
+            )
+
+        await self.repository.remove_confirmation(
+            str(command.id)
+        )
+
+        command.status = (
+            NexusCommandStatus.SENT
+        )
+
+        await self._save(command)
+
+        await self._dispatch(command)
+
+        return command
+
+    # ========================================================
+    # CANCEL
+    # ========================================================
+
+    async def cancel_command(
+        self,
+        *,
+        authenticated_user_id: str,
+        command_id: UUID,
+    ) -> NexusCommand:
+
+        command = await self._get_owned_command(
+            authenticated_user_id,
+            command_id,
+        )
+
+        if command.status not in {
+            NexusCommandStatus.CREATED,
+            NexusCommandStatus.WAITING_CONFIRMATION,
+            NexusCommandStatus.SENT,
+        }:
+            raise ValueError(
+                "Command cannot be cancelled"
+            )
+
+        command.status = (
+            NexusCommandStatus.CANCELLED
+        )
+
+        await self.repository.remove_confirmation(
+            str(command.id)
+        )
+
+        await self._save(command)
+
+        return command
+
+    # ========================================================
+    # RESULT
+    # ========================================================
+
+    async def handle_result(
+        self,
+        *,
+        authenticated_user_id: str,
+        result: NexusCommandResult,
+    ) -> NexusCommand:
+
+        command = await self._get_owned_command(
+            authenticated_user_id,
+            result.command_id,
+        )
+
+        if command.status not in {
+            NexusCommandStatus.SENT,
+            NexusCommandStatus.RUNNING,
+        }:
+            raise ValueError(
+                f"Unexpected command state: "
+                f"{command.status.value}"
+            )
+
+        now = time.time()
+
+        command.completed_at = now
+
+        if result.success:
+
+            command.status = (
+                NexusCommandStatus.COMPLETED
+            )
+
+            command.error = None
+
+        else:
+
+            command.status = (
+                NexusCommandStatus.FAILED
+            )
+
+            command.error = result.error
+
+        await self.repository.save_result(
+            str(command.id),
+            result.model_dump(mode="json"),
+        )
+
+        await self._save(command)
+
+        return command
+
+    # ========================================================
+    # RUNNING
+    # ========================================================
+
+    async def mark_running(
+        self,
+        *,
+        authenticated_user_id: str,
+        command_id: UUID,
+    ) -> NexusCommand:
+
+        command = await self._get_owned_command(
+            authenticated_user_id,
+            command_id,
+        )
+
+        if command.status == NexusCommandStatus.RUNNING:
+            return command
+
+        if command.status in {
+            NexusCommandStatus.COMPLETED,
+            NexusCommandStatus.FAILED,
+            NexusCommandStatus.CANCELLED,
+            NexusCommandStatus.EXPIRED,
+        }:
+            return command
+
+        if command.status != (
+            NexusCommandStatus.SENT
+        ):
+            raise ValueError(
+                "Only SENT commands can become RUNNING"
+            )
+
+        command.status = (
+            NexusCommandStatus.RUNNING
+        )
+
+        command.started_at = time.time()
+
+        await self._save(command)
+
+        return command
+
+    # ========================================================
+    # HELPERS
+    # ========================================================
+
+    async def _get_owned_command(
+        self,
+        authenticated_user_id: str,
+        command_id: UUID,
+    ) -> NexusCommand:
+
+        raw = await self.repository.get_command(
+            str(command_id)
+        )
+
+        if raw is None:
+            raise ValueError(
+                "NEXUS command not found"
+            )
+
+        stored_user_id = str(
+            raw["user_id"]
+        )
+
+        if stored_user_id != (
+            authenticated_user_id
+        ):
+            raise PermissionError(
+                "Command does not belong to authenticated user"
+            )
+
+        return NexusCommand.model_validate(
+            raw
+        )
+
+    async def _save(
+        self,
+        command: NexusCommand,
+    ) -> None:
+
+        await self.repository.update_command(
+            str(command.id),
+            command.model_dump(mode="json"),
+        )
+
+    # ========================================================
+    # SEGMENTED MULTI-STEP EXECUTION & WORKFLOW MEMORY LEARNING
+    # ========================================================
+
+    async def plan_and_execute_task(
+        self,
+        *,
+        user_id: str,
+        query: str,
+        provided_params: dict[str, Any] | None = None,
+        persona_settings: Any = None,
+        session_roast_override: int | None = None,
+        target_permissions: dict[str, bool] | None = None,
+        is_remote: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Decomposes tasks into segments, evaluates workflow memory, decides between fast CLI
+        and closed-loop visual GUI navigation, and executes with real-time feedback.
+        """
+        from app.core.pipeline_telemetry import emit_pipeline_stage
+
+        now = time.time()
+        provided = dict(provided_params or {})
+        clean_query, _ = mask_secrets(query.strip())
+        self._aborted_users.discard(str(user_id))
+        cur_t = asyncio.current_task()
+        if cur_t:
+            self._running_async_tasks[str(user_id)] = cur_t
+
+        await emit_pipeline_stage(
+            user_id=user_id,
+            task_id=f"TASK-{int(now) % 10000:04d}",
+            task_type="Autonomous Task",
+            node="ingress",
+            label="Task Ingress",
+            status="completed",
+            node_pct=100,
+            overall_pct=12,
+            subtitle=clean_query[:64],
+            route="orchestrator",
+        )
+
+        if persona_settings is None and getattr(self, "persona_settings_provider", None):
+            try:
+                persona_settings = await self.persona_settings_provider(user_id)
+            except Exception as exc:
+                logger.warning("Failed to load persona settings from provider: %s", type(exc).__name__)
+
+        # Step 1: Check if owner previously taught or executed this workflow
+        matched_workflow = self.workflow_memory.find_matching_workflow(user_id, clean_query)
+
+        if matched_workflow:
+            readiness = self.workflow_memory.evaluate_knowledge(matched_workflow, clean_query, provided)
+
+            # If required knowledge is missing, prompt the owner for clarification
+            if not readiness.is_ready:
+                plan = SegmentedTaskPlan(
+                    user_id=user_id,
+                    goal=clean_query,
+                    summary=f"NEXUS matched learned procedure '{matched_workflow.intent_trigger}', but requires additional parameters before execution.",
+                    workflow_id=matched_workflow.id,
+                    status="waiting_clarification",
+                    missing_knowledge=[p.model_dump() for p in readiness.missing_parameters],
+                    clarification_prompt="; ".join(readiness.clarification_questions),
+                    created_at=now,
+                    persona_settings=persona_settings,
+                    session_roast_override=session_roast_override,
+                )
+                self._active_plans[plan.plan_id] = plan
+                try:
+                    await self.repository.save_plan(plan.plan_id, plan.model_dump())
+                except Exception as exc:
+                    logger.warning("Could not persist initial plan to Redis: %s", type(exc).__name__)
+                return {
+                    "type": "nexus.task.clarification",
+                    "plan_id": plan.plan_id,
+                    "workflow": matched_workflow.model_dump(),
+                    "evaluation": readiness.model_dump(),
+                    "message": readiness.message,
+                    "questions": readiness.clarification_questions,
+                }
+
+            plan = self._build_plan_from_workflow(user_id, clean_query, matched_workflow, readiness.known_parameters)
+        else:
+            from app.nexus.infrastructure.windows_background import get_foreground_app_name
+
+            fg_app = provided.get("active_app") or get_foreground_app_name()
+            fast_plan = self.fast_router.match_plan(clean_query, active_app=fg_app, user_id=user_id)
+            if fast_plan:
+                segments = []
+                for step_i, fm in enumerate(fast_plan, start=1):
+                    validated_action = self.policy.validate(NexusAction(action=fm.action, parameters=fm.parameters))
+                    segments.append(
+                        TaskSegment(
+                            segment_index=step_i,
+                            title=fm.title or fm.action,
+                            description=f"Deterministic FastRouter match ({fm.latency_ms}ms)",
+                            action=validated_action,
+                        )
+                    )
+                summary_text = (
+                    fast_plan[0].title or f"Fast-routed action: {fast_plan[0].action}"
+                    if len(fast_plan) == 1
+                    else " -> ".join(fm.title or fm.action for fm in fast_plan)
+                )
+                plan = SegmentedTaskPlan(
+                    user_id=user_id,
+                    goal=clean_query,
+                    summary=summary_text,
+                    execution_mode="cmd",
+                    segments=segments,
+                    created_at=now,
+                )
+                for step_i, fm in enumerate(fast_plan, start=1):
+                    await self._emit_strategy_step(
+                        user_id=user_id,
+                        plan_id=plan.plan_id,
+                        step_index=step_i,
+                        strategy_used="fast_router",
+                        reasoning=f"Deterministic <10ms match for '{fm.action}' ({step_i}/{len(fast_plan)})",
+                        model_used="deterministic",
+                        action=fm.action,
+                        status="matched",
+                    )
+            else:
+                if not is_remote and self.is_compound_cross_app_goal(clean_query, provided_params=provided):
+                    await emit_pipeline_stage(
+                        user_id=user_id,
+                        task_id=f"TASK-{int(now) % 10000:04d}",
+                        task_type="Multi-Step ReAct",
+                        node="orchestrator",
+                        label="ReAct Cross-App Planner",
+                        status="running",
+                        node_pct=45,
+                        overall_pct=28,
+                        subtitle=f"Chaining steps for: {clean_query[:52]}",
+                        route="react_loop",
+                    )
+                    return await self.execute_react_loop(
+                        user_id=user_id,
+                        goal=clean_query,
+                        max_steps=int(provided.get("max_steps") or 8),
+                        background_mode=bool(provided.get("background_mode")),
+                        active_app=str(fg_app or ""),
+                        _from_planner=True,
+                    )
+                plan = await self._decompose_fresh_task(user_id, clean_query, provided)
+
+        # Multi-Device Remote Task Policy Enforcement:
+        # If task was dispatched remotely, enforce target permissions on PLANNED actions
+        if is_remote and target_permissions is not None:
+            for seg in plan.segments:
+                act = seg.action.action if seg.action else ""
+                if (act.startswith("file.") or act == "system.shell_exec") and not target_permissions.get("files", False):
+                    return {
+                        "type": "nexus.error",
+                        "error_code": "PERMISSION_DENIED",
+                        "reason": "files_off",
+                        "message": "Target device has not granted 'files' permission",
+                        "error": f"PERMISSION_DENIED: Action '{act}' requires 'files' permission on target device.",
+                        "action": act,
+                    }
+                if (act.startswith("web.") or act.startswith("browser.")) and not target_permissions.get("control", False):
+                    return {
+                        "type": "nexus.error",
+                        "error_code": "PERMISSION_DENIED",
+                        "reason": "control_off",
+                        "message": "Target device has not granted 'control' permission for web actions",
+                        "error": f"PERMISSION_DENIED: Action '{act}' requires 'control' permission on target device.",
+                        "action": act,
+                    }
+                if act == "system.shell_exec":
+                    # shell_exec ALWAYS requires confirmation on the target device
+                    seg.action.requires_confirmation = True
+                    seg.operator_confirmed = False
+
+        plan.persona_settings = persona_settings
+        plan.session_roast_override = session_roast_override
+        self._active_plans[plan.plan_id] = plan
+        try:
+            await self.repository.save_plan(plan.plan_id, plan.model_dump())
+        except Exception as exc:
+            logger.warning("Could not persist initial plan to Redis: %s", type(exc).__name__)
+
+        # Step 3: Execute segments (hybrid, visual GUI, or CLI)
+        await emit_pipeline_stage(
+            user_id=user_id,
+            task_id=plan.plan_id,
+            task_type="Autonomous Task",
+            node="orchestrator",
+            label="Task Orchestrator",
+            status="completed",
+            node_pct=100,
+            overall_pct=35,
+            subtitle=f"{len(plan.segments)} segment(s): {plan.summary[:55]}",
+            route=plan.execution_mode or "cmd",
+        )
+        return await self._execute_plan_segments(plan)
+
+    def _build_plan_from_workflow(
+        self,
+        user_id: str,
+        goal: str,
+        workflow: WorkflowProcedure,
+        resolved_params: dict[str, Any],
+    ) -> SegmentedTaskPlan:
+        now = time.time()
+        segments: list[TaskSegment] = []
+
+        for idx, template in enumerate(workflow.segments_template, start=1):
+            param_mapping = template.get("parameter_mapping", {})
+            actual_params: dict[str, Any] = {}
+            for k, v in param_mapping.items():
+                if isinstance(v, str) and v.startswith("{") and v.endswith("}"):
+                    var_name = v[1:-1]
+                    actual_params[k] = resolved_params.get(var_name, v)
+                else:
+                    actual_params[k] = v
+
+            action_name = template.get("action", "system.info")
+            raw_action = NexusAction(action=action_name, parameters=actual_params)
+            validated_action = self.policy.validate(raw_action)
+
+            segments.append(
+                TaskSegment(
+                    segment_index=idx,
+                    title=template.get("title", f"Step {idx}"),
+                    description=template.get("description", ""),
+                    action=validated_action,
+                )
+            )
+
+        return SegmentedTaskPlan(
+            user_id=user_id,
+            goal=goal,
+            summary=f"Executing learned workflow '{workflow.intent_trigger}' across {len(segments)} segments.",
+            workflow_id=workflow.id,
+            segments=segments,
+            status="in_progress",
+            created_at=now,
+        )
+
+    async def _decompose_fresh_task(
+        self,
+        user_id: str,
+        query: str,
+        provided_params: dict[str, Any],
+    ) -> SegmentedTaskPlan:
+        now = time.time()
+        clean = query.strip()
+        segments: list[TaskSegment] = []
+
+        # ---------------------------------------------------------------------
+        # AI INTENT & ACTION PLANNING:
+        # Use LLM intelligence to determine if the user wants to execute a desktop
+        # task, automate an app/browser GUI, or perform an informational web search.
+        # ---------------------------------------------------------------------
+        # Inject matching per-app notes ONLY when referenced in the operator's query
+        planner_input = clean
+        try:
+            from app.services.app_notes_service import get_app_notes_service
+
+            notes_block = get_app_notes_service().format_prompt_block(query=clean)
+            if notes_block:
+                planner_input = f"{clean}\n\n{notes_block}"
+        except Exception:
+            pass
+
+        if bool(provided_params.get("background_mode")):
+            planner_input = (
+                f"{planner_input}\n\n"
+                "[ZERO-CURSOR BACKGROUND MODE: Active. Prefer non-intrusive background tools "
+                "(background.click, background.type, background.scroll, uia.invoke, screen.capture_private, "
+                "connector.gmail.*, web.search) without moving the visible cursor whenever possible.]"
+            )
+
+        action: NexusAction | None = None
+        planner_error: str | None = None
+        try:
+            action = await self.planner.plan(planner_input)
+        except Exception as exc:
+            planner_error = str(exc) or type(exc).__name__
+            logger.warning("NexusPlanner failed to parse intent: %s.", planner_error)
+
+        if action:
+            validated_action = self.policy.validate(action)
+            action_name = validated_action.action
+            execution_mode = getattr(validated_action, "execution_mode", "cli")
+            gui_goal = getattr(validated_action, "gui_goal", None)
+
+            # Case A: LLM decided the user wants an informational web search
+            if action_name == "web.search":
+                search_query = validated_action.parameters.get("query")
+                if not search_query:
+                    search_query = re.sub(
+                        r"^(please\s+)?(search|look\s*up|find|google)\s+(the\s+)?(web|internet)\s+(for|about)\s+",
+                        "",
+                        clean,
+                        flags=re.IGNORECASE,
+                    ).strip() or clean
+
+                validated_action.parameters["query"] = search_query
+                validated_action.parameters["media_type"] = provided_params.get("media_type", "all")
+
+                segments.append(
+                    TaskSegment(
+                        segment_index=1,
+                        title="Global Web Intelligence Search",
+                        description=f"Query search index for '{search_query}' and harvest text, images, and videos.",
+                        action=validated_action,
+                    )
+                )
+
+                seg2_action = self.policy.validate(NexusAction(action="system.info", parameters={}))
+                segments.append(
+                    TaskSegment(
+                        segment_index=2,
+                        title="Hardware Matrix Synchronization",
+                        description="Synchronize system metrics and memory cache.",
+                        action=seg2_action,
+                    )
+                )
+
+                return SegmentedTaskPlan(
+                    user_id=user_id,
+                    goal=query,
+                    summary=f"Synthesized web intelligence plan for '{search_query}'.",
+                    segments=segments,
+                    status="in_progress",
+                    created_at=now,
+                )
+
+            # Case B: LLM decided the user wants an application, browser, or OS task
+            segments.append(
+                TaskSegment(
+                    segment_index=1,
+                    title=f"Execute {action_name}",
+                    description=f"Action planned by NEXUS for '{query}'.",
+                    action=validated_action,
+                )
+            )
+
+            return SegmentedTaskPlan(
+                user_id=user_id,
+                goal=query,
+                summary=f"Synthesized execution plan for '{query}'.",
+                execution_mode=execution_mode,
+                gui_goal=gui_goal,
+                segments=segments,
+                status="in_progress",
+                created_at=now,
+            )
+
+        if planner_error:
+            return SegmentedTaskPlan(
+                user_id=user_id,
+                goal=query,
+                summary=f"Planner error: could not build execution plan ({planner_error[:220]}). Task was NOT run.",
+                segments=[],
+                status="failed",
+                created_at=now,
+            )
+
+        # Fallback: General telemetry & knowledge check (only when planner cleanly returned None)
+        safe_action = self.policy.validate(NexusAction(action="system.info", parameters={}))
+        segments.append(
+            TaskSegment(
+                segment_index=1,
+                title="System Query",
+                description="Inspect system state and knowledge.",
+                action=safe_action,
+            )
+        )
+
+        return SegmentedTaskPlan(
+            user_id=user_id,
+            goal=query,
+            summary="Synthesized system telemetry inspection plan.",
+            segments=segments,
+            status="in_progress",
+            created_at=now,
+        )
+
+    async def _format_web_search_briefing(self, query_str: str, search_res: dict[str, Any]) -> str:
+        """Build a grounded Markdown research briefing with clickable citations from web search results."""
+        results = list(search_res.get("results") or [])
+        base_summary = str(search_res.get("summary") or "").strip()
+        if not results:
+            return base_summary or f"No live web sources were reachable for '{query_str}'."
+
+        citation_lines: list[str] = []
+        prompt_rows: list[str] = []
+        for idx, item in enumerate(results[:5], start=1):
+            title = str(item.get("title") or f"Source {idx}").strip()
+            url = str(item.get("url") or "").strip()
+            source = str(item.get("source") or "Web").strip()
+            snippet = str(item.get("snippet") or title).strip()
+            if url:
+                citation_lines.append(f"{idx}. [{title}]({url}) *({source})*")
+            else:
+                citation_lines.append(f"{idx}. **{title}** *({source})*")
+            prompt_rows.append(f"[{idx}] {title} ({source}): {snippet[:260]}")
+
+        synthesized = ""
+        try:
+            from app.providers.llm.orchestrator import LLMOrchestrator
+
+            orch = LLMOrchestrator()
+            resp = await asyncio.wait_for(
+                orch.chat(
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": (
+                                "You are ULTRON's research synthesizer. Summarize ONLY facts present in the "
+                                "provided untrusted web search snippets into 3-4 concise Markdown bullet points "
+                                "with inline numeric citations like [1], [2]. Do not invent URLs or facts."
+                            ),
+                        },
+                        {
+                            "role": "user",
+                            "content": f"Query: {query_str}\n\nSources:\n" + "\n".join(prompt_rows),
+                        },
+                    ],
+                    max_tokens=320,
+                ),
+                timeout=7.0,
+            )
+            text = resp if isinstance(resp, str) else getattr(resp, "text", str(resp))
+            cleaned = (text or "").strip()
+            if cleaned and "http://" not in cleaned.lower():
+                synthesized = cleaned
+        except Exception as exc:
+            logger.debug("Web briefing LLM synthesis fallback used: %s", exc)
+
+        body = synthesized or base_summary or "\n".join(f"- {row}" for row in prompt_rows[:4])
+        return f"### Live Web Briefing: {query_str}\n\n{body}"
+
+    async def _execute_plan_segments(self, plan: SegmentedTaskPlan) -> dict[str, Any]:
+        """Executes each planned segment with CMD-first strategy, dynamic Screen View fallback, and real-time feedback."""
+        from app.core.pipeline_telemetry import emit_pipeline_stage
+
+        plan.status = "in_progress"
+
+        # Check if plan explicitly requires closed-loop Visual GUI Navigation
+        if plan.execution_mode in {"hybrid", "gui_loop"} or plan.gui_goal:
+            await emit_pipeline_stage(
+                user_id=plan.user_id,
+                task_id=plan.plan_id,
+                task_type="Visual GUI Agent",
+                node="vision_gui",
+                label="Vision GUI Loop",
+                status="running",
+                node_pct=25,
+                overall_pct=45,
+                subtitle=(plan.gui_goal or plan.goal)[:64],
+                route="gui_loop",
+            )
+            return await self._execute_closed_loop_gui_agent(plan)
+
+        total_segments = len(plan.segments)
+        for idx, segment in enumerate(plan.segments, start=1):
+            if str(plan.user_id) in self._aborted_users or plan.plan_id in self._aborted_plans:
+                plan.status = "cancelled"
+                break
+            if segment.status in {"completed", "skipped"}:
+                continue  # resuming after an operator confirmation
+            segment.status = "executing"
+            action_name = segment.action.action
+            params = segment.action.parameters
+
+            # Time-to-time feedback: announce step initiation in CMD mode
+            await self._send_progress(
+                plan.user_id,
+                plan.plan_id,
+                mode="cmd",
+                step=f"Step {idx}/{total_segments}: Running CMD command '{action_name}'...",
+                thought=segment.description or f"Prioritizing direct CLI execution for action '{action_name}'",
+                progress=int(((idx - 1) / total_segments) * 100) + 5,
+            )
+
+            try:
+                if action_name == "web.search":
+                    query_str = str(params.get("query", plan.goal))
+                    media_type = str(params.get("media_type", "all"))
+                    await emit_pipeline_stage(
+                        user_id=plan.user_id,
+                        task_id=plan.plan_id,
+                        task_type="Web Research",
+                        node="web_search",
+                        label="Live Web Search",
+                        status="running",
+                        node_pct=40,
+                        overall_pct=55,
+                        subtitle=f"Searching: {query_str[:55]}",
+                        route="web.search",
+                    )
+                    t_ws0 = time.perf_counter()
+                    search_res = await self.web_search_provider.search(
+                        query_str,
+                        media_type=media_type,
+                    )
+                    web_results = list(search_res.get("results") or [])
+                    segment.result = {
+                        "summary": search_res.get("summary"),
+                        "count": len(web_results),
+                    }
+                    segment.status = "completed"
+                    await emit_pipeline_stage(
+                        user_id=plan.user_id,
+                        task_id=plan.plan_id,
+                        task_type="Web Research",
+                        node="web_search",
+                        label="Live Web Search",
+                        status="completed",
+                        node_pct=100,
+                        overall_pct=75,
+                        subtitle=f"Fetched {len(web_results)} live source(s)",
+                        route="web.search",
+                        latency_ms=round((time.perf_counter() - t_ws0) * 1000),
+                    )
+                    await emit_pipeline_stage(
+                        user_id=plan.user_id,
+                        task_id=plan.plan_id,
+                        task_type="Web Research",
+                        node="llm",
+                        label="Synthesis LLM",
+                        status="running",
+                        node_pct=50,
+                        overall_pct=85,
+                        subtitle="Synthesizing briefing from verified sources...",
+                        route="llm_orchestrator",
+                    )
+                    plan.summary = await self._format_web_search_briefing(query_str, search_res)
+                    await emit_pipeline_stage(
+                        user_id=plan.user_id,
+                        task_id=plan.plan_id,
+                        task_type="Web Research",
+                        node="llm",
+                        label="Synthesis LLM",
+                        status="completed",
+                        node_pct=100,
+                        overall_pct=94,
+                        subtitle="Grounded briefing synthesized",
+                        route="llm_orchestrator",
+                    )
+
+                    media = search_res.get("media", {})
+                    plan.media_attachments["images"].extend(media.get("images", []))
+                    plan.media_attachments["videos"].extend(media.get("videos", []))
+                    plan.media_attachments["audios"].extend(media.get("audios", []))
+                    plan.media_attachments["links"].extend(media.get("links", []))
+
+                    await self._send_progress(
+                        plan.user_id,
+                        plan.plan_id,
+                        mode="cmd",
+                        step=f"Web search completed for '{query_str}'",
+                        thought=f"Harvested intelligence across {len(web_results)} web sources.",
+                        progress=int((idx / total_segments) * 100),
+                    )
+
+                elif action_name == "web.fetch":
+                    url = str(params.get("url", ""))
+                    fetch_res = await self.web_search_provider.fetch_page(url)
+                    segment.result = fetch_res
+                    segment.status = "completed"
+                    if "content" in fetch_res:
+                        plan.summary = f"Extracted {len(fetch_res['content'])} characters from {url}."
+
+                elif action_name == "system.info":
+                    segment.result = {"status": "ok", "telemetry": "Active"}
+                    segment.status = "completed"
+
+                elif action_name == "ui.navigate":
+                    route = str(segment.action.parameters.get("route", "/")).strip() or "/"
+                    label = str(segment.action.parameters.get("label", route)).strip() or route
+                    await self.transport.send_to_user(
+                        plan.user_id,
+                        {
+                            "type": "nexus.ui.navigate",
+                            "route": route,
+                            "label": label,
+                        },
+                    )
+                    segment.result = {"status": "ok", "route": route, "label": label}
+                    segment.status = "completed"
+                    plan.summary = f"Opened ULTRON {label} ({route})."
+
+                elif action_name == "ui.guide":
+                    target_query = str(segment.action.parameters.get("target", "")).strip()
+                    screen_data = await self.transport.request_screen(user_id=plan.user_id, task_id=plan.plan_id, timeout=12.0)
+                    shot_b64 = screen_data.get("image_base64")
+                    phys_w = int(screen_data.get("physical_width") or 1920)
+                    phys_h = int(screen_data.get("physical_height") or 1080)
+                    fg_title = str(screen_data.get("foreground") or "")[:120]
+                    proc_name = str(screen_data.get("process_name") or "")
+                    if screen_data.get("blocked") in ("sensitive_window", "foreground_indeterminate") or is_sensitive_window(
+                        fg_title,
+                        proc_name,
+                        allowlist=screen_data.get("allowlist") or [],
+                        denylist=screen_data.get("denylist") or [],
+                    ):
+                        segment.result = {"found": False, "blocked": True}
+                        segment.status = "completed"
+                        plan.summary = "Skipped visual guide: sensitive/protected window is in the foreground."
+                    else:
+                        elements = parse_elements(screen_data.get("ui_elements"), phys_w, phys_h)
+                        best = find_element_by_query(elements, target_query)
+                        if best is not None:
+                            x_norm = max(0, min(1000, int(round((best.cx / max(1, phys_w)) * 1000))))
+                            y_norm = max(0, min(1000, int(round((best.cy / max(1, phys_h)) * 1000))))
+                            guide_box = {
+                                "id": 0,
+                                "label": f"GUIDE: {best.name or best.type}",
+                                "control_type": best.type,
+                                "bbox": [best.x, best.y, best.x + best.w, best.y + best.h],
+                                "center": [best.cx, best.cy],
+                            }
+                            await self._send_progress(
+                                plan.user_id,
+                                plan.plan_id,
+                                mode="gui",
+                                step=f"Located '{best.name or best.type}' ({best.type}) at ({best.cx}, {best.cy}) — highlight only",
+                                thought="Guide Mode highlighted element on Live View without clicking.",
+                                progress=int((idx / total_segments) * 100),
+                                screenshot_base64=shot_b64,
+                                target_coords={"x_norm": x_norm, "y_norm": y_norm},
+                                extra={"grounding": "ui_element", "ui_elements_seen": len(elements), "som_boxes": [guide_box]},
+                            )
+                            segment.result = {"found": True, "name": best.name, "type": best.type, "cx": best.cx, "cy": best.cy}
+                            plan.summary = f"Pointed to '{best.name or best.type}' ({best.type}) at ({best.cx}, {best.cy}) — no click performed."
+                        else:
+                            await self._send_progress(
+                                plan.user_id,
+                                plan.plan_id,
+                                mode="gui",
+                                step=f"Could not find '{target_query}' in {len(elements)} visible UI elements.",
+                                progress=int((idx / total_segments) * 100),
+                                screenshot_base64=shot_b64,
+                                extra={"grounding": "vision", "ui_elements_seen": len(elements)},
+                            )
+                            segment.result = {"found": False, "elements_scanned": len(elements)}
+                            plan.summary = f"Could not locate '{target_query}' on the current screen."
+                        segment.status = "completed"
+
+                else:
+                    from app.nexus.application.safety_gate import evaluate_action_safety
+
+                    gate = evaluate_action_safety(
+                        action_name=action_name,
+                        target_label=str(params.get("name") or params.get("target") or segment.title or ""),
+                        typed_text=str(params.get("text") or params.get("value") or ""),
+                        command_text=str(params.get("command") or params.get("code") or ""),
+                    )
+                    if gate.verdict == "deny":
+                        segment.status = "failed"
+                        segment.error = gate.reason
+                        plan.summary = gate.reason
+                        continue
+                    if gate.verdict == "confirm":
+                        segment.action.requires_confirmation = True
+
+                    if segment.action.requires_confirmation and not segment.operator_confirmed:
+                        segment.status = "waiting_confirmation"
+                        p_params = self._get_plan_persona_params(plan)
+                        plan.status = "waiting_confirmation"
+                        raw_confirm_msg = f"Action '{action_name}' requires operator confirmation before execution."
+                        confirm_intro = (
+                            get_template_line("serious_confirm", language=p_params["language"], roast_level=0, nickname=p_params["nickname"])
+                            if p_params["persona_enabled"]
+                            else ""
+                        )
+                        confirm_message = f"{confirm_intro}\n\n{raw_confirm_msg}" if confirm_intro else raw_confirm_msg
+                        return {
+                            "type": "nexus.task.waiting_confirmation",
+                            "plan_id": plan.plan_id,
+                            "segment_id": segment.id,
+                            "action": action_name,
+                            "parameters": params,
+                            "risk": getattr(segment.action.risk, "value", str(segment.action.risk)),
+                            "title": segment.title,
+                            "message": confirm_message,
+                            "facts_message": raw_confirm_msg,
+                        }
+
+                    # Check if a backend handler is registered (e.g. code.exec, mcp__*, web.*)
+                    backend_handler = self.policy.registry.get_handler(action_name)
+                    if backend_handler is not None:
+                        node_key = "mcp" if action_name.startswith("mcp__") else ("web_search" if action_name.startswith("web.") else "desktop_cmd")
+                        node_lbl = "MCP Tool Bus" if node_key == "mcp" else ("Web Agent" if node_key == "web_search" else "Execution Engine")
+                        await emit_pipeline_stage(
+                            user_id=plan.user_id,
+                            task_id=plan.plan_id,
+                            task_type="Autonomous Task",
+                            node=node_key,
+                            label=node_lbl,
+                            status="running",
+                            node_pct=45,
+                            overall_pct=int((idx / total_segments) * 80),
+                            subtitle=f"Running {action_name}",
+                            route=action_name,
+                        )
+                        exec_params = dict(params)
+                        if action_name == "code.exec" and segment.operator_confirmed:
+                            exec_params["confirmed"] = True
+                        t_bh0 = time.perf_counter()
+                        handler_res = await self.policy.registry.execute(action_name, exec_params)
+                        segment.result = handler_res
+                        if isinstance(handler_res, dict) and handler_res.get("ok") is False:
+                            segment.status = "failed"
+                            plan.summary = str(handler_res.get("stderr") or handler_res.get("reason") or "Execution failed")
+                        else:
+                            segment.status = "completed"
+                            if isinstance(handler_res, dict) and handler_res.get("stdout"):
+                                plan.summary = str(handler_res["stdout"])[:600]
+                        await emit_pipeline_stage(
+                            user_id=plan.user_id,
+                            task_id=plan.plan_id,
+                            task_type="Autonomous Task",
+                            node=node_key,
+                            label=node_lbl,
+                            status="error" if segment.status == "failed" else "completed",
+                            node_pct=100,
+                            overall_pct=int((idx / total_segments) * 90),
+                            subtitle=f"{action_name} {segment.status}",
+                            route=action_name,
+                            latency_ms=round((time.perf_counter() - t_bh0) * 1000),
+                        )
+                        continue
+
+                    # Execute CMD command on client
+                    await emit_pipeline_stage(
+                        user_id=plan.user_id,
+                        task_id=plan.plan_id,
+                        task_type="Desktop Command",
+                        node="desktop_cmd",
+                        label="Desktop Client",
+                        status="running",
+                        node_pct=50,
+                        overall_pct=int((idx / total_segments) * 80),
+                        subtitle=f"Executing {action_name}",
+                        route=action_name,
+                    )
+                    t_cmd0 = time.perf_counter()
+                    cmd = await self.create_command_for_action(
+                        user_id=plan.user_id,
+                        action=segment.action,
+                        pre_confirmed=segment.operator_confirmed,
+                    )
+                    res = {}
+                    try:
+                        res = await self.transport.wait_for_command_result(str(cmd.id), timeout=12.0)
+                        segment.result = res.get("data") or "Dispatched"
+                    except Exception as e:
+                        logger.warning(f"Segment action {action_name} await timeout: {e}")
+                        segment.result = {"status": "dispatched"}
+
+                    # Evaluate CMD command outcome: If warning/error occurred, shift to Screen View GUI mode
+                    has_error = res.get("success") is False or bool(res.get("error"))
+                    if has_error:
+                        err_detail = str(res.get("error") or "Non-zero exit status")
+                        logger.warning(f"CMD command {action_name} produced notice/error: {err_detail}. Escalating to GUI Mode...")
+                        await self._send_progress(
+                            plan.user_id,
+                            plan.plan_id,
+                            mode="gui",
+                            step=f"CMD notice: {err_detail}. Shifting to Screen View (GUI Mode) to inspect and recover visually...",
+                            thought="CLI command encountered a roadblock. Escalating to closed-loop visual grounding...",
+                            progress=int((idx / total_segments) * 100),
+                        )
+                        plan.gui_goal = plan.gui_goal or f"Observe current desktop state after '{action_name}' error ({err_detail}) and complete goal: {plan.goal}"
+                        return await self._execute_closed_loop_gui_agent(plan)
+
+                    segment.status = "completed"
+                    raw_out = ""
+                    if isinstance(segment.result, dict) and segment.result.get("output"):
+                        raw_out = str(segment.result["output"]).strip()
+                    elif isinstance(segment.result, str) and segment.result not in ("Dispatched", ""):
+                        raw_out = segment.result.strip()
+                    if raw_out:
+                        formatted = raw_out[:600]
+                        if self.planner.llm_generate is not None:
+                            try:
+                                ans = await asyncio.wait_for(
+                                    self.planner.llm_generate(
+                                        "Answer the user's question clearly and concisely in 1-2 sentences using ONLY the command output below. Do not mention PowerShell tables.",
+                                        f"Question: {plan.goal}\n\nCommand Output:\n{raw_out[:1500]}",
+                                    ),
+                                    timeout=12.0,
+                                )
+                                if ans and ans.strip():
+                                    formatted = ans.strip()[:600]
+                            except Exception:
+                                pass
+                        plan.summary = formatted
+                    await self._send_progress(
+                        plan.user_id,
+                        plan.plan_id,
+                        mode="cmd",
+                        step=f"Completed CMD: {action_name}",
+                        thought=f"CLI command completed successfully: {segment.result}",
+                        progress=int((idx / total_segments) * 100),
+                    )
+                    await emit_pipeline_stage(
+                        user_id=plan.user_id,
+                        task_id=plan.plan_id,
+                        task_type="Desktop Command",
+                        node="desktop_cmd",
+                        label="Desktop Client",
+                        status="completed",
+                        node_pct=100,
+                        overall_pct=92,
+                        subtitle=f"{action_name} completed",
+                        route=action_name,
+                        latency_ms=round((time.perf_counter() - t_cmd0) * 1000) if "t_cmd0" in locals() else None,
+                    )
+
+            except Exception as exc:
+                logger.error("Segment execution failed on %s: %s", action_name, exc)
+                # Try shifting to Screen View before asking for clarification
+                if self.vision_analyze:
+                    await self._send_progress(
+                        plan.user_id,
+                        plan.plan_id,
+                        mode="gui",
+                        step=f"CMD failed: {exc}. Shifting to Screen View to recover visually...",
+                        thought="CLI execution threw an exception. Escalating to visual inspection...",
+                    )
+                    plan.gui_goal = plan.gui_goal or plan.goal
+                    return await self._execute_closed_loop_gui_agent(plan)
+
+                # If vision is not configured, ask operator for clarification directly
+                segment.status = "failed"
+                segment.error = str(exc)
+                return await self._ask_operator_clarification(
+                    plan=plan,
+                    turn=0,
+                    step_idx=idx,
+                    thought=str(exc),
+                    screenshot_base64=None,
+                    phys_w=1920,
+                    phys_h=1080,
+                    action_history=[],
+                    gui_goal=plan.goal,
+                    reason=f"Action '{action_name}' failed in CMD mode: {exc}",
+                )
+
+        p_params = self._get_plan_persona_params(plan)
+        if plan.status == "failed" or (not plan.segments and "Planner error:" in (plan.summary or "")):
+            plan.status = "failed"
+            plan.completed_at = time.time()
+            raw_err = plan.summary or f"Task '{plan.goal}' could not be planned."
+            plan.final_output = wrap_task_result(
+                facts_string=raw_err,
+                is_error=True,
+                is_serious=True,
+                roast_level=0,
+                language=p_params["language"],
+                nickname=p_params["nickname"],
+                banter_while_working=False,
+                persona_enabled=False,
+            )
+            await emit_pipeline_stage(
+                user_id=plan.user_id,
+                task_id=plan.plan_id,
+                task_type="Autonomous Task",
+                node="delivery",
+                label="Task Failed",
+                status="error",
+                node_pct=100,
+                overall_pct=100,
+                subtitle=raw_err[:64],
+                route="websocket",
+            )
+            return {
+                "type": "nexus.task.failed",
+                "plan_id": plan.plan_id,
+                "goal": plan.goal,
+                "error": plan.final_output,
+                "summary": plan.final_output,
+                "plan": plan.model_dump(mode="json"),
+            }
+
+        plan.status = "completed"
+        plan.completed_at = time.time()
+        raw_facts_1 = plan.summary or f"Task '{plan.goal}' completed successfully."
+        is_informational = any(
+            seg.action.action in {"web.search", "web.fetch", "web.search_agent", "ui.guide"}
+            for seg in plan.segments
+        )
+        plan.final_output = wrap_task_result(
+            facts_string=raw_facts_1,
+            is_error=False,
+            is_serious=is_informational,
+            is_destructive=False,
+            roast_level=0 if is_informational else p_params["roast_level"],
+            language=p_params["language"],
+            nickname=p_params["nickname"],
+            banter_while_working=False if is_informational else p_params["banter_while_working"],
+            persona_enabled=False if is_informational else p_params["persona_enabled"],
+        )
+        await emit_pipeline_stage(
+            user_id=plan.user_id,
+            task_id=plan.plan_id,
+            task_type="Autonomous Task",
+            node="delivery",
+            label="WS Delivery",
+            status="completed",
+            node_pct=100,
+            overall_pct=100,
+            subtitle=(plan.final_output or "Completed")[:64],
+            route="websocket",
+        )
+
+        return {
+            "type": "nexus.task.completed",
+            "plan_id": plan.plan_id,
+            "goal": plan.goal,
+            "summary": plan.final_output,
+            "plan": plan.model_dump(mode="json"),
+            "media": plan.media_attachments,
+        }
+
+    # ========================================================
+    # CLOSED-LOOP VISUAL GUI AGENT (MOUSE/KEYBOARD AUTOMATION)
+    # ========================================================
+
+    async def _execute_closed_loop_gui_agent(
+        self,
+        plan: SegmentedTaskPlan,
+        start_turn: int = 0,
+        initial_screenshot: str | None = None,
+        existing_history: list[dict[str, Any]] | None = None,
+        override_instruction: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Executes a screen-by-screen autonomous visual agent loop:
+        1. Try fast CLI Initial Action (e.g. app.open, browser.open_url) first.
+        2. If error or app launched, shift to Screen View (The Eyes).
+        3. Visual GUI Grounding Reasoning (Gemini/Groq Vision).
+        4. Physical Native Input Dispatch (mouse move, click, scroll, typing).
+        5. UI Settle & Re-Observe.
+        6. If stuck or unable to locate elements, PAUSES and asks operator for guidance.
+        """
+        user_id = plan.user_id
+        gui_goal = plan.gui_goal or plan.goal
+        if override_instruction:
+            gui_goal = f"{gui_goal}. OPERATOR GUIDANCE: {override_instruction}"
+
+        action_history: list[dict[str, Any]] = existing_history or []
+        max_gui_steps = 12
+
+        # Step 1: Initial CLI action if present and starting from turn 0
+        if start_turn == 0 and plan.segments and plan.segments[0].action.action not in {
+            "system.screenshot",
+            "input.mouse_click",
+            "input.type_text",
+            "input.mouse_move",
+        }:
+            first_seg = plan.segments[0]
+            first_seg.status = "executing"
+
+            # Time-to-time feedback: Announce initial CMD launch
+            await self._send_progress(
+                user_id,
+                plan.plan_id,
+                mode="cmd",
+                step=f"CMD: Launching '{first_seg.action.action}'...",
+                thought=f"Attempting direct CLI launch first for optimal speed: {first_seg.action.parameters}",
+                progress=10,
+            )
+
+            cmd = await self.create_command_for_action(user_id=user_id, action=first_seg.action)
+            try:
+                res = await self.transport.wait_for_command_result(str(cmd.id), timeout=12.0)
+                first_seg.result = res.get("data") or "Dispatched"
+                first_seg.status = "completed"
+            except Exception as e:
+                logger.warning(f"Initial CLI action await timeout: {e}")
+                first_seg.status = "completed"
+
+            # Time-to-time feedback: Transitioning from CMD to Screen View
+            await self._send_progress(
+                user_id,
+                plan.plan_id,
+                mode="gui",
+                step="CMD action executed. Shifting to Screen View (GUI Mode) to observe...",
+                thought="Application window is launching. Escalating to live visual grounding...",
+                progress=20,
+            )
+
+            # Allow application window to open and settle
+            await asyncio.sleep(1.2)
+
+        # Step 2: Request initial screen observation
+        last_screenshot_b64: str | None = initial_screenshot
+        phys_w = 1920
+        phys_h = 1080
+        last_elements: list[UiElement] = []
+        foreground_title = ""
+
+        screen_data: dict[str, Any] = {}
+        if not last_screenshot_b64:
+            await self._send_progress(
+                user_id,
+                plan.plan_id,
+                mode="gui",
+                step="Capturing desktop display observation...",
+                thought="The Eyes: Requesting full resolution screen frame from native Rust client...",
+                progress=25,
+            )
+            try:
+                screen_data = await self.transport.request_screen(user_id=user_id, task_id=plan.plan_id, timeout=12.0)
+                last_screenshot_b64 = screen_data.get("image_base64")
+                phys_w = int(screen_data.get("physical_width") or 1920)
+                phys_h = int(screen_data.get("physical_height") or 1080)
+                last_elements = parse_elements(screen_data.get("ui_elements"), phys_w, phys_h)
+                foreground_title = str(screen_data.get("foreground") or "")[:120]
+            except Exception as e:
+                logger.error(f"Failed to obtain screen observation: {e}")
+
+        proc_name = str(screen_data.get("process_name") or "")
+        allowlist = screen_data.get("allowlist") or []
+        denylist = screen_data.get("denylist") or []
+        is_sensitive = (
+            screen_data.get("blocked") in ("sensitive_window", "foreground_indeterminate")
+            or is_sensitive_window(foreground_title, proc_name, allowlist=allowlist, denylist=denylist)
+        )
+        if is_sensitive:
+            fg_display = foreground_title or proc_name or (
+                "indeterminate window" if screen_data.get("blocked") == "foreground_indeterminate" else "sensitive application"
+            )
+            logger.info("Paused execution: sensitive/blocked window '%s' detected (0 vision calls)", fg_display)
+            return await self._ask_operator_clarification(
+                plan=plan,
+                turn=start_turn,
+                step_idx=len(plan.segments) + 1,
+                thought="Execution paused: A sensitive window is currently in the foreground.",
+                screenshot_base64=None,
+                phys_w=phys_w,
+                phys_h=phys_h,
+                action_history=action_history,
+                gui_goal=gui_goal,
+                reason=f"Paused for your privacy: foreground window '{fg_display}' is protected. Please switch windows or approve continuing manually.",
+                is_sensitive_pause=True,
+            )
+
+        if not last_screenshot_b64:
+            return await self._ask_operator_clarification(
+                plan=plan,
+                turn=start_turn,
+                step_idx=len(plan.segments) + 1,
+                thought="Desktop screen capture unavailable.",
+                screenshot_base64=None,
+                phys_w=phys_w,
+                phys_h=phys_h,
+                action_history=action_history,
+                gui_goal=gui_goal,
+                reason="Could not capture desktop screen. Please check permissions or run manual action.",
+            )
+
+        # Step 3: Closed-Loop Screen-by-Screen Navigation with ScreenChangeGate ROI suppression & FrameRingBuffer
+        step_idx = len(plan.segments) + 1
+        change_gate = ScreenChangeGate(threshold=1.5, heartbeat_s=3.0)
+        frame_ring = FrameRingBuffer(maxlen=10)
+        if last_screenshot_b64:
+            frame_ring.push(
+                image_b64=last_screenshot_b64,
+                foreground=foreground_title,
+                elements_sig=compute_elements_signature(last_elements),
+                changed=True,
+            )
+        skipped_turns = 0
+        for turn in range(start_turn, max_gui_steps):
+            if str(plan.user_id) in self._aborted_users or plan.plan_id in self._aborted_plans:
+                plan.status = "cancelled"
+                break
+            if not self.vision_analyze:
+                break
+
+            elements_sig = compute_elements_signature(last_elements)
+            gate_decision = change_gate.evaluate(
+                last_screenshot_b64,
+                foreground=foreground_title,
+                elements_sig=elements_sig,
+            )
+            if not gate_decision.send and skipped_turns < 2:
+                skipped_turns += 1
+                await self._emit_strategy_step(
+                    user_id=user_id,
+                    plan_id=plan.plan_id,
+                    step_index=step_idx,
+                    strategy_used="change_gate_skip",
+                    reasoning=(
+                        f"ScreenChangeGate suppressed Vision call ({gate_decision.reason}, "
+                        f"diff={gate_decision.mean_diff:.2f}, busy_cells={gate_decision.changed_cells}/"
+                        f"{gate_decision.total_cells})."
+                    ),
+                    model_used="change-gate",
+                    action="screen.change_gate",
+                    status="skipped",
+                )
+                await asyncio.sleep(0.65)
+                try:
+                    fresh = await self.transport.request_screen(user_id=user_id, task_id=plan.plan_id, timeout=8.0)
+                    if fresh.get("image_base64"):
+                        last_screenshot_b64 = fresh["image_base64"]
+                        phys_w = int(fresh.get("physical_width") or phys_w)
+                        phys_h = int(fresh.get("physical_height") or phys_h)
+                        last_elements = parse_elements(fresh.get("ui_elements"), phys_w, phys_h)
+                        foreground_title = str(fresh.get("foreground") or "")[:120]
+                except Exception:
+                    pass
+                continue
+            skipped_turns = 0
+
+            # Time-to-time feedback: Live visual grounding in progress
+            await self._send_progress(
+                user_id,
+                plan.plan_id,
+                mode="gui",
+                step=f"Screen View (Phase {turn + 1}/{max_gui_steps}): Analyzing display...",
+                thought=f"Grounding goal: '{gui_goal}'. Inspecting visible buttons, text fields, and icons...",
+                progress=int((turn / max_gui_steps) * 100),
+                screenshot_base64=last_screenshot_b64,
+            )
+
+            vision_kwargs: dict[str, Any] = {}
+            som_boxes: list[dict[str, Any]] = []
+            vision_image_b64 = last_screenshot_b64
+            if last_elements:
+                ranked = rank_elements(last_elements, f"{plan.goal} {gui_goal}")
+                som_image_b64, som_boxes = annotate_ui_elements(last_screenshot_b64, ranked)
+                if som_image_b64:
+                    vision_image_b64 = som_image_b64
+                vision_kwargs = {
+                    "ui_elements_text": format_for_prompt(ranked, phys_w, phys_h),
+                    "foreground_window": foreground_title or None,
+                }
+                if som_boxes:
+                    await self._emit_strategy_step(
+                        user_id=user_id,
+                        plan_id=plan.plan_id,
+                        step_index=step_idx,
+                        strategy_used="vision_som",
+                        reasoning=f"Annotated {len(som_boxes)} Set-of-Mark UI controls for visual grounding.",
+                        model_used="som-annotator",
+                        action="vision.som_annotate",
+                        status="executing",
+                        extra={"som_boxes": som_boxes},
+                    )
+            decision = await self.vision_analyze(
+                image_base64=vision_image_b64,
+                user_goal=plan.goal,
+                current_subgoal=gui_goal,
+                action_history=action_history,
+                screen_width=phys_w,
+                screen_height=phys_h,
+                **vision_kwargs,
+            )
+
+            thought = decision.get("thought", "")
+            action_type = str(decision.get("action_type") or "done").lower()
+            goal_achieved = bool(decision.get("goal_achieved", False))
+            target_label = decision.get("target_label", "Target Element")
+            x_norm_raw = decision.get("x_norm")
+            y_norm_raw = decision.get("y_norm")
+            try:
+                x_norm = int(float(x_norm_raw)) if x_norm_raw is not None else 500
+            except (ValueError, TypeError):
+                x_norm = 500
+            try:
+                y_norm = int(float(y_norm_raw)) if y_norm_raw is not None else 500
+            except (ValueError, TypeError):
+                y_norm = 500
+
+            if goal_achieved or action_type == "done":
+                plan.status = "completed"
+                plan.final_output = thought or f"Visual task '{plan.goal}' completed successfully."
+                await self._send_progress(
+                    user_id,
+                    plan.plan_id,
+                    mode="gui",
+                    step="Goal Achieved! Visual task completed.",
+                    thought=plan.final_output,
+                    progress=100,
+                    screenshot_base64=last_screenshot_b64,
+                )
+                break
+
+            # AGENT STUCK / CANNOT PROCEED: Trigger Operator Clarification Protocol
+            if decision.get("cannot_proceed") or "cannot proceed" in thought.lower() or "not found" in thought.lower() and turn >= 2:
+                logger.info("Visual agent paused on turn %d. Invoking clarification...", turn + 1)
+                return await self._ask_operator_clarification(
+                    plan=plan,
+                    turn=turn,
+                    step_idx=step_idx,
+                    thought=thought,
+                    screenshot_base64=last_screenshot_b64,
+                    phys_w=phys_w,
+                    phys_h=phys_h,
+                    action_history=action_history,
+                    gui_goal=gui_goal,
+                    reason=f"Element or path not found: {thought}",
+                )
+
+            # Exact element centre (accessibility tree / SoM) > snapped vision point > raw vision point
+            resolution = resolve_target(decision, last_elements, phys_w, phys_h, som_boxes=som_boxes)
+            phys_x, phys_y = resolution.x, resolution.y
+            clamp_x = max(0, min(1000, int(round(phys_x / max(phys_w, 1) * 1000))))
+            clamp_y = max(0, min(1000, int(round(phys_y / max(phys_h, 1) * 1000))))
+            if resolution.element is not None and resolution.element.name:
+                target_label = resolution.element.name
+            grounding_extra = {
+                "grounding": resolution.method,
+                "ui_elements_seen": len(last_elements),
+                "element_id": resolution.element.id if resolution.element else None,
+                "som_boxes": som_boxes,
+            }
+
+            action_name = "input.mouse_click"
+            params: dict[str, Any] = {"x": phys_x, "y": phys_y}
+
+            if action_type in {"left_click", "double_click", "right_click"}:
+                action_name = "input.mouse_click"
+                btn = "right" if action_type == "right_click" else "left"
+                clicks = 2 if action_type == "double_click" else 1
+                params = {"x": phys_x, "y": phys_y, "button": btn, "clicks": clicks}
+
+            elif action_type == "type_text":
+                text_to_type = str(decision.get("text_to_type") or "")
+                press_enter = bool(decision.get("press_enter", False))
+
+                # Focus target element first
+                if phys_x > 0 and phys_y > 0:
+                    focus_act = self.policy.validate(
+                        NexusAction(action="input.mouse_click", parameters={"x": phys_x, "y": phys_y, "button": "left", "clicks": 1})
+                    )
+                    focus_cmd = await self.create_command_for_action(user_id=user_id, action=focus_act)
+                    try:
+                        await self.transport.wait_for_command_result(str(focus_cmd.id), timeout=6.0)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.2)
+
+                action_name = "input.type_text"
+                params = {"text": text_to_type, "press_enter": press_enter}
+
+            elif action_type == "key_press":
+                action_name = "input.key_press"
+                params = {"key": decision.get("key", "Enter"), "modifiers": decision.get("modifiers", [])}
+
+            elif action_type == "scroll":
+                action_name = "input.scroll"
+                params = {"delta_y": int(decision.get("scroll_delta_y", -3)), "delta_x": 0}
+
+            elif action_type == "wait":
+                await self._send_progress(
+                    user_id,
+                    plan.plan_id,
+                    mode="gui",
+                    step="Waiting for UI to stabilize...",
+                    thought=thought or "Observing application state...",
+                    progress=int(((turn + 1) / max_gui_steps) * 100),
+                )
+                await asyncio.sleep(1.2)
+                continue
+
+            # Homoglyph & irreversible-action Safety Gate check on grounded target
+            from app.nexus.application.safety_gate import evaluate_action_safety
+
+            gate = evaluate_action_safety(
+                action_name=action_name,
+                target_label=target_label,
+                typed_text=str(params.get("text") or ""),
+                is_password=bool(
+                    resolution.element is not None
+                    and "password" in str(getattr(resolution.element, "type", "")).lower()
+                ),
+            )
+            if gate.verdict == "deny":
+                return await self._ask_operator_clarification(
+                    plan=plan,
+                    turn=turn,
+                    step_idx=step_idx,
+                    thought=gate.reason,
+                    screenshot_base64=last_screenshot_b64,
+                    phys_w=phys_w,
+                    phys_h=phys_h,
+                    action_history=action_history,
+                    gui_goal=gui_goal,
+                    reason=gate.reason,
+                )
+            if gate.verdict == "confirm":
+                return await self._ask_operator_clarification(
+                    plan=plan,
+                    turn=turn,
+                    step_idx=step_idx,
+                    thought=gate.reason,
+                    screenshot_base64=last_screenshot_b64,
+                    phys_w=phys_w,
+                    phys_h=phys_h,
+                    action_history=action_history,
+                    gui_goal=gui_goal,
+                    reason=f"Safety confirmation required: {gate.reason}",
+                )
+
+            # Record dynamic segment in plan
+            validated_gui_act = self.policy.validate(
+                NexusAction(action=action_name, parameters=params, requires_screenshot=True)
+            )
+            seg = TaskSegment(
+                segment_index=step_idx,
+                title=f"{action_type.replace('_', ' ').title()}: {target_label}",
+                description=thought,
+                action=validated_gui_act,
+                status="executing",
+                screenshot_base64=last_screenshot_b64,
+                target_coords={"x": phys_x, "y": phys_y, "x_norm": clamp_x, "y_norm": clamp_y},
+            )
+            plan.segments.append(seg)
+            step_idx += 1
+
+            # Dispatch live GUI progress to frontend HUD with target coordinates and screenshot
+            await self._send_progress(
+                user_id,
+                plan.plan_id,
+                mode="gui",
+                step=f"Executing: {action_type.replace('_', ' ').title()} on '{target_label}' at ({phys_x}, {phys_y})",
+                thought=thought,
+                progress=int(((turn + 1) / max_gui_steps) * 100),
+                screenshot_base64=last_screenshot_b64,
+                target_coords={"x": phys_x, "y": phys_y, "x_norm": clamp_x, "y_norm": clamp_y},
+                extra=grounding_extra,
+            )
+
+            # Dispatch physical action to Rust client with post-action screenshot
+            action_started_at = time.monotonic()
+            cmd = await self.create_command_for_action(user_id=user_id, action=validated_gui_act, requires_screenshot=True)
+
+            try:
+                cmd_res = await self.transport.wait_for_command_result(str(cmd.id), timeout=12.0)
+                seg.status = "completed"
+                seg.result = cmd_res.get("data")
+                if cmd_res.get("screenshot") and cmd_res["screenshot"].get("image_base64"):
+                    last_screenshot_b64 = cmd_res["screenshot"]["image_base64"]
+                    phys_w = int(cmd_res["screenshot"].get("physical_width") or phys_w)
+                    phys_h = int(cmd_res["screenshot"].get("physical_height") or phys_h)
+                    last_elements = parse_elements(cmd_res["screenshot"].get("ui_elements"), phys_w, phys_h)
+                    foreground_title = str(cmd_res["screenshot"].get("foreground") or "")[:120]
+                else:
+                    await asyncio.sleep(0.5)
+                    fresh = await self.transport.request_screen(user_id=user_id, task_id=plan.plan_id, timeout=8.0)
+                    if fresh.get("image_base64"):
+                        last_screenshot_b64 = fresh["image_base64"]
+                        phys_w = int(fresh.get("physical_width") or phys_w)
+                        phys_h = int(fresh.get("physical_height") or phys_h)
+                        last_elements = parse_elements(fresh.get("ui_elements"), phys_w, phys_h)
+                        foreground_title = str(fresh.get("foreground") or "")[:120]
+            except Exception as e:
+                logger.warning(f"GUI step {step_idx} execution/result timeout: {e}")
+                seg.status = "completed"
+                await asyncio.sleep(0.5)
+                try:
+                    fresh = await self.transport.request_screen(user_id=user_id, task_id=plan.plan_id, timeout=8.0)
+                    if fresh.get("image_base64"):
+                        last_screenshot_b64 = fresh["image_base64"]
+                        phys_w = int(fresh.get("physical_width") or phys_w)
+                        phys_h = int(fresh.get("physical_height") or phys_h)
+                        last_elements = parse_elements(fresh.get("ui_elements"), phys_w, phys_h)
+                        foreground_title = str(fresh.get("foreground") or "")[:120]
+                except Exception:
+                    pass
+
+            scr_obj = cmd_res.get("screenshot") if isinstance(cmd_res.get("screenshot"), dict) else {}
+            post_proc = str(scr_obj.get("process_name") or (fresh.get("process_name") if "fresh" in locals() and isinstance(fresh, dict) else "") or "")
+            scr_allow = scr_obj.get("allowlist") or (fresh.get("allowlist") if "fresh" in locals() and isinstance(fresh, dict) else []) or []
+            scr_deny = scr_obj.get("denylist") or (fresh.get("denylist") if "fresh" in locals() and isinstance(fresh, dict) else []) or []
+            post_blocked = (
+                scr_obj.get("blocked") in ("sensitive_window", "foreground_indeterminate")
+                or (fresh.get("blocked") in ("sensitive_window", "foreground_indeterminate") if "fresh" in locals() and isinstance(fresh, dict) else False)
+                or is_sensitive_window(foreground_title, post_proc, allowlist=scr_allow, denylist=scr_deny)
+            )
+            if post_blocked:
+                fg_disp = foreground_title or post_proc or (
+                    "indeterminate window" if (scr_obj.get("blocked") == "foreground_indeterminate" or (fresh.get("blocked") == "foreground_indeterminate" if "fresh" in locals() and isinstance(fresh, dict) else False)) else "sensitive application"
+                )
+                logger.info("Paused execution: sensitive/blocked window '%s' detected after step %d (0 vision calls)", fg_disp, step_idx)
+                return await self._ask_operator_clarification(
+                    plan=plan,
+                    turn=turn + 1,
+                    step_idx=step_idx + 1,
+                    thought="Execution paused: A sensitive window is currently in the foreground.",
+                    screenshot_base64=None,
+                    phys_w=phys_w,
+                    phys_h=phys_h,
+                    action_history=action_history,
+                    gui_goal=gui_goal,
+                    reason=f"Paused for your privacy: foreground window '{fg_disp}' is protected. Please switch windows or approve continuing manually.",
+                    is_sensitive_pause=True,
+                )
+
+            post_sig = compute_elements_signature(last_elements)
+            post_gate = change_gate.evaluate(
+                last_screenshot_b64,
+                foreground=foreground_title,
+                elements_sig=post_sig,
+            )
+            frame_ring.push(
+                image_b64=last_screenshot_b64,
+                foreground=foreground_title,
+                elements_sig=post_sig,
+                changed=post_gate.send,
+                mean_diff=post_gate.mean_diff,
+            )
+            effect_info = frame_ring.verify_effect(action_started_at)
+
+            action_history.append(
+                {
+                    "action_type": action_type,
+                    "target_label": target_label,
+                    "x_norm": clamp_x,
+                    "y_norm": clamp_y,
+                    "thought": thought,
+                    "grounding": resolution.method,
+                    "effect_observed": effect_info["effect_observed"],
+                }
+            )
+
+        if plan.status != "waiting_clarification" and plan.status != "completed":
+            # If maximum turns reached without definitive completion, ask operator how to proceed
+            return await self._ask_operator_clarification(
+                plan=plan,
+                turn=max_gui_steps - 1,
+                step_idx=step_idx,
+                thought="Maximum autonomous turns reached. Please confirm if goal was achieved or guide next step.",
+                screenshot_base64=last_screenshot_b64,
+                phys_w=phys_w,
+                phys_h=phys_h,
+                action_history=action_history,
+                gui_goal=gui_goal,
+                reason="Max autonomous turns reached. Operator review needed.",
+            )
+
+        p_params = self._get_plan_persona_params(plan)
+        if plan.status == "failed" or (not plan.segments and "Planner error:" in (plan.summary or "")):
+            plan.status = "failed"
+            plan.completed_at = time.time()
+            raw_err = plan.summary or f"Task '{plan.goal}' could not be planned."
+            plan.final_output = wrap_task_result(
+                facts_string=raw_err,
+                is_error=True,
+                is_serious=True,
+                roast_level=0,
+                language=p_params["language"],
+                nickname=p_params["nickname"],
+                banter_while_working=False,
+                persona_enabled=False,
+            )
+            await emit_pipeline_stage(
+                user_id=plan.user_id,
+                task_id=plan.plan_id,
+                task_type="Autonomous Task",
+                node="delivery",
+                label="Task Failed",
+                status="error",
+                node_pct=100,
+                overall_pct=100,
+                subtitle=raw_err[:64],
+                route="websocket",
+            )
+            return {
+                "type": "nexus.task.failed",
+                "plan_id": plan.plan_id,
+                "goal": plan.goal,
+                "error": plan.final_output,
+                "summary": plan.final_output,
+                "plan": plan.model_dump(mode="json"),
+            }
+
+        plan.status = "completed"
+        plan.completed_at = time.time()
+        raw_facts_2 = plan.summary or f"Task '{plan.goal}' completed successfully."
+        is_informational = any(
+            seg.action.action in {"web.search", "web.fetch", "web.search_agent", "ui.guide"}
+            for seg in plan.segments
+        )
+        plan.final_output = wrap_task_result(
+            facts_string=raw_facts_2,
+            is_error=False,
+            is_serious=is_informational,
+            is_destructive=False,
+            roast_level=0 if is_informational else p_params["roast_level"],
+            language=p_params["language"],
+            nickname=p_params["nickname"],
+            banter_while_working=False if is_informational else p_params["banter_while_working"],
+            persona_enabled=False if is_informational else p_params["persona_enabled"],
+        )
+        try:
+            from app.core.pipeline_telemetry import emit_pipeline_stage
+            await emit_pipeline_stage(
+                user_id=plan.user_id,
+                task_id=plan.plan_id,
+                task_type="Visual GUI Agent",
+                node="delivery",
+                label="WS Delivery",
+                status="completed",
+                node_pct=100,
+                overall_pct=100,
+                subtitle=(plan.final_output or "Visual goal achieved")[:64],
+                route="gui_loop",
+            )
+        except Exception:
+            pass
+
+        return {
+            "type": "nexus.task.completed",
+            "plan_id": plan.plan_id,
+            "goal": plan.goal,
+            "summary": plan.final_output,
+            "plan": plan.model_dump(mode="json"),
+            "media": plan.media_attachments,
+        }
+
+    async def confirm_task_segment(
+        self,
+        *,
+        user_id: str,
+        plan_id: str,
+        segment_id: str,
+        approved: bool,
+    ) -> dict[str, Any]:
+        """Operator decision for a plan paused on `nexus.task.waiting_confirmation`.
+
+        Approve -> mark the step confirmed and resume the plan from that step.
+        Deny    -> cancel the plan.
+        """
+        plan = self._active_plans.get(plan_id)
+        if not plan:
+            raw_data = await self.repository.get_plan(plan_id)
+            if raw_data:
+                try:
+                    plan = SegmentedTaskPlan.model_validate(raw_data)
+                    self._active_plans[plan_id] = plan
+                except Exception as exc:
+                    logger.error("Failed to parse stored plan %s: %s", plan_id, type(exc).__name__)
+        if plan is None or plan.user_id != user_id:
+            raise ValueError(f"Task plan '{plan_id}' not found or does not belong to operator")
+        segment = next((s for s in plan.segments if s.id == segment_id), None)
+        if segment is None or segment.status != "waiting_confirmation":
+            raise ValueError("This step is not waiting for confirmation")
+
+        if not approved:
+            segment.status = "failed"
+            segment.error = "Rejected by operator"
+            p_params = self._get_plan_persona_params(plan)
+            plan.status = "cancelled"
+            raw_declined = f"Cancelled: you declined '{segment.action.action}'."
+            intro = (
+                get_template_line("declined_cancelled", language=p_params["language"], roast_level=p_params["roast_level"], nickname=p_params["nickname"])
+                if p_params["persona_enabled"]
+                else ""
+            )
+            declined_msg = f"{intro}\n\n{raw_declined}" if intro else raw_declined
+            return {
+                "type": "nexus.task.cancelled",
+                "plan_id": plan.plan_id,
+                "goal": plan.goal,
+                "message": declined_msg,
+                "facts_message": raw_declined,
+            }
+
+        segment.operator_confirmed = True
+        segment.status = "pending"
+        return await self._execute_plan_segments(plan)
+
+    async def provide_task_clarification(
+        self,
+        *,
+        user_id: str,
+        plan_id: str,
+        clarification_answers: dict[str, Any],
+    ) -> dict[str, Any]:
+        """
+        Accepts the owner's answers to missing knowledge or obstacle roadblock instructions,
+        and seamlessly resumes execution from the exact paused step forward.
+        """
+        clarification_answers = {
+            k: (mask_secrets(v)[0] if isinstance(v, str) else v)
+            for k, v in (clarification_answers or {}).items()
+        }
+        plan = self._active_plans.get(plan_id)
+        if not plan:
+            raw_data = await self.repository.get_plan(plan_id)
+            if raw_data:
+                try:
+                    plan = SegmentedTaskPlan.model_validate(raw_data)
+                    self._active_plans[plan_id] = plan
+                except Exception as exc:
+                    logger.error("Failed to parse stored plan %s: %s", plan_id, type(exc).__name__)
+
+        # Check if this plan was paused at an execution roadblock
+        paused = self._paused_executions.pop(plan_id, None)
+        if not plan and paused:
+            plan = paused.get("plan")
+            if plan:
+                self._active_plans[plan_id] = plan
+
+        if not plan:
+            raise ValueError(f"Task plan '{plan_id}' not found or does not belong to operator")
+        if paused:
+            action = str(clarification_answers.get("action") or "retry_gui").lower()
+            instruction = str(
+                clarification_answers.get("instruction")
+                or clarification_answers.get("query")
+                or clarification_answers.get("guidance")
+                or ""
+            ).strip()
+
+            logger.info("Resuming paused plan %s with action='%s' (instruction length=%d)", plan_id, action, len(instruction))
+
+            # Option A: Operator instructed to execute a specific CMD command
+            if action == "try_cmd" and instruction:
+                cmd_act = self.policy.validate(
+                    NexusAction(action="system.shell_exec", parameters={"command": instruction})
+                )
+                await self._send_progress(
+                    user_id,
+                    plan.plan_id,
+                    mode="cmd",
+                    step=f"Running operator CMD: {instruction}",
+                    thought="Executing requested shell command before re-observing display...",
+                    progress=50,
+                )
+                cmd = await self.create_command_for_action(user_id=user_id, action=cmd_act, pre_confirmed=True)
+                try:
+                    await self.transport.wait_for_command_result(str(cmd.id), timeout=12.0)
+                except Exception:
+                    pass
+                await asyncio.sleep(0.6)
+
+            # Option B: Operator skipped the step
+            elif action == "skip":
+                plan.status = "completed"
+                plan.final_output = f"Obstacle step skipped by operator. Plan '{plan.goal}' finished."
+                return {
+                    "type": "nexus.task.completed",
+                    "plan_id": plan.plan_id,
+                    "goal": plan.goal,
+                    "summary": plan.final_output,
+                    "plan": plan.model_dump(mode="json"),
+                    "media": plan.media_attachments,
+                }
+
+            # Option C: Operator did it manually
+            elif action == "manual_done":
+                await self._send_progress(
+                    user_id,
+                    plan.plan_id,
+                    mode="gui",
+                    step="Operator manual action confirmed. Re-scanning screen to continue...",
+                    thought="Scanning display to resume automation from updated state...",
+                    progress=60,
+                )
+                await asyncio.sleep(0.8)
+
+            # Capture fresh screen frame after operator intervention
+            fresh_b64 = None
+            try:
+                fresh = await self.transport.request_screen(user_id=user_id, task_id=plan.plan_id, timeout=8.0)
+                fresh_b64 = fresh.get("image_base64")
+            except Exception:
+                pass
+
+            # Resume closed-loop visual agent from the current turn with fresh guidance!
+            plan.status = "in_progress"
+            return await self._execute_closed_loop_gui_agent(
+                plan=plan,
+                start_turn=paused.get("turn", 0),
+                initial_screenshot=fresh_b64 or paused.get("last_screenshot_b64"),
+                existing_history=paused.get("action_history", []),
+                override_instruction=instruction or (f"Operator chose action: {action}"),
+            )
+
+        # Fallback: Learned workflow parameter resolution
+        if plan.workflow_id:
+            workflow = self.workflow_memory.get_workflow(plan.workflow_id)
+            if workflow:
+                workflow.execution_count += 1
+                workflow.last_executed_at = time.time()
+                self.workflow_memory.save_workflow(workflow)
+
+        query = plan.goal
+        if "query" in clarification_answers:
+            query = str(clarification_answers["query"])
+
+        return await self.plan_and_execute_task(
+            user_id=user_id,
+            query=query,
+            provided_params=clarification_answers,
+        )
+
+    def list_learned_workflows(self, owner_id: str) -> list[dict[str, Any]]:
+        """Returns all permanent workflow procedures remembered for this owner."""
+        return [w.model_dump(mode="json") for w in self.workflow_memory.list_workflows(owner_id)]
+
+    def register_task(self, user_id: str, task: asyncio.Task) -> None:
+        """Tracks the active asyncio execution task for a user."""
+        self._running_async_tasks[str(user_id)] = task
+
+    async def abort_task(
+        self,
+        *,
+        user_id: str,
+        plan_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Aborts any running automation or waiting plan for user_id.
+
+        Cancels running asyncio task and GUI loop, drops pending commands in Redis,
+        deletes waiting plan in Redis, and returns a serious nexus.task.cancelled event.
+        """
+        user_str = str(user_id)
+        self._aborted_users.add(user_str)
+
+        # 1. Identify and authorize plan
+        plan: SegmentedTaskPlan | None = None
+        if plan_id:
+            plan = self._active_plans.get(plan_id)
+            if not plan:
+                raw_data = await self.repository.get_plan(plan_id)
+                if raw_data:
+                    try:
+                        plan = SegmentedTaskPlan.model_validate(raw_data)
+                    except Exception:
+                        pass
+            if plan is not None and str(plan.user_id) != user_str:
+                raise ValueError(f"Task plan '{plan_id}' does not belong to operator")
+            if plan is None:
+                paused = self._paused_executions.get(plan_id)
+                if paused:
+                    p = paused.get("plan")
+                    if p and str(p.user_id) != user_str:
+                        raise ValueError(f"Task plan '{plan_id}' does not belong to operator")
+                    plan = p
+        else:
+            for pid, p in list(self._active_plans.items()):
+                if str(p.user_id) == user_str:
+                    plan = p
+                    break
+            if not plan:
+                for pid, paused in list(self._paused_executions.items()):
+                    p = paused.get("plan")
+                    if p and str(p.user_id) == user_str:
+                        plan = p
+                        break
+
+        target_plan_id = plan.plan_id if plan else (plan_id or f"abort_{user_str}")
+        self._aborted_plans.add(target_plan_id)
+
+        # 2. Cancel running asyncio task if any
+        running_task = self._running_async_tasks.pop(user_str, None)
+        if running_task and not running_task.done():
+            running_task.cancel()
+        if plan_id:
+            ptask = self._running_async_tasks.pop(plan_id, None)
+            if ptask and not ptask.done():
+                ptask.cancel()
+
+        # 3. Cancel any pending transport futures
+        if hasattr(self.transport, "cancel_pending"):
+            try:
+                self.transport.cancel_pending()
+            except Exception:
+                pass
+
+        # 4. Clean up active and paused plan states
+        self._active_plans.pop(target_plan_id, None)
+        self._paused_executions.pop(target_plan_id, None)
+        if plan:
+            plan.status = "cancelled"
+
+        # 5. Drop pending commands from Redis for user
+        try:
+            if hasattr(self.repository, "drop_pending_commands_for_user"):
+                await self.repository.drop_pending_commands_for_user(user_str)
+        except Exception as exc:
+            logger.warning("Could not drop pending commands in Redis: %s", type(exc).__name__)
+
+        # 6. Delete waiting plan in Redis
+        try:
+            if hasattr(self.repository, "delete_plan"):
+                await self.repository.delete_plan(target_plan_id)
+        except Exception as exc:
+            logger.warning("Could not delete plan %s in Redis: %s", target_plan_id, type(exc).__name__)
+
+        # 7. Format serious declined/cancelled message (no banter, roast 0)
+        p_params = self._get_plan_persona_params(plan)
+        raw_msg = "Cancelled: emergency stop triggered."
+        intro = (
+            get_template_line(
+                "declined_cancelled",
+                language=p_params["language"],
+                roast_level=0,
+                nickname=p_params["nickname"],
+            )
+            if p_params["persona_enabled"]
+            else ""
+        )
+        msg_text = f"{intro}\n\n{raw_msg}" if intro else raw_msg
+
+        return {
+            "type": "nexus.task.cancelled",
+            "plan_id": target_plan_id,
+            "goal": plan.goal if plan else "Emergency stop",
+            "message": msg_text,
+            "facts_message": raw_msg,
+        }
+
+    # =========================================================================
+    # ULT-106: Autonomous Multi-Step ReAct + Self-Reflection + Macro Recorder
+    # =========================================================================
+
+    async def _emit_strategy_step(
+        self,
+        *,
+        user_id: str,
+        plan_id: str,
+        step_index: int,
+        strategy_used: str,
+        reasoning: str,
+        model_used: str = "nexus-llm",
+        action: str | None = None,
+        status: str = "executing",
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        """Emit live strategy step telemetry on both nexus.execution.step and nexus.strategy.step."""
+        base_payload: dict[str, Any] = {
+            "plan_id": plan_id,
+            "step_index": step_index,
+            "strategy_used": strategy_used,
+            "reasoning": reasoning,
+            "model_used": model_used,
+            "action": action,
+            "status": status,
+            "timestamp": time.time(),
+        }
+        if extra:
+            base_payload.update(extra)
+        for event_type in ("nexus.execution.step", "nexus.strategy.step"):
+            try:
+                await self.transport.send_to_user(
+                    user_id,
+                    {"type": event_type, **base_payload},
+                )
+            except Exception as exc:
+                logger.debug("Telemetry emit (%s) skipped: %s", event_type, type(exc).__name__)
+
+    @staticmethod
+    def _recommend_pivot_strategy(failed_action: str, failed_strategy: str) -> tuple[str, str]:
+        """Choose a heterogeneous fallback strategy when an action repeats or stalls."""
+        if failed_action.startswith("input.") or failed_strategy in {"win32_uia", "vision_gui"}:
+            return "code_agent", "code.exec"
+        if failed_action.startswith("mcp__"):
+            return "cli", "system.shell_exec"
+        if failed_action == "web.search":
+            return "web_search_agent", "web.search_agent"
+        if failed_action in {"system.shell_exec", "code.exec"}:
+            return "win32_uia", "app.open"
+        return "code_agent", "code.exec"
+
+    @staticmethod
+    def is_compound_cross_app_goal(
+        query: str,
+        *,
+        provided_params: dict[str, Any] | None = None,
+    ) -> bool:
+        """Detect multi-step or cross-app workflows that should route directly to ReAct."""
+        params = provided_params or {}
+        if params.get("multi_step") or params.get("react"):
+            return True
+        text = (query or "").strip().lower()
+        if not text:
+            return False
+
+        has_chain_marker = bool(
+            re.search(
+                r"\b(and\s+then|then|after\s+that|followed\s+by|uske\s+baad|fir|aur\s+fir)\b|->|\band\b",
+                text,
+            )
+        )
+        if not has_chain_marker:
+            return False
+
+        domain_patterns = (
+            r"\b(open|launch|youtube|chrome|edge|browser|url|website|tab)\b",
+            r"\b(search|find|lookup|look\s+up|research|summary|summarize)\b",
+            r"\b(copy|extract|capture|screenshot|read|paste|grab)\b",
+            r"\b(email|gmail|mail|outlook|send|draft|reply)\b",
+            r"\b(file|save|write|folder|notes?|document|csv|pdf)\b",
+            r"\b(click|type|fill|scroll|press|submit|login)\b",
+        )
+        matched_domains = sum(1 for pat in domain_patterns if re.search(pat, text))
+        return matched_domains >= 2
+
+    async def execute_streamed_actions(
+        self,
+        *,
+        user_id: str,
+        chunks: list[StreamChunk],
+        step_executor: Any | None = None,
+    ) -> dict[str, Any]:
+        """Execute incremental action lines safely through StreamGuard with retry dedupe."""
+        executed: list[dict[str, Any]] = []
+
+        async def _run_line(line: str) -> bool:
+            parsed = parse_stream_command(line)
+            if not parsed:
+                return True
+            if parsed["kind"] == "json":
+                payload = parsed["payload"]
+                action_name = str(payload.get("action") or "").strip()
+                action_params = dict(payload.get("parameters") or {})
+            else:
+                verb = parsed["verb"]
+                args = parsed["args"]
+                action_name = {
+                    "open": "app.open",
+                    "wait": "system.wait",
+                    "click": "input.mouse_click",
+                    "type": "input.type_text",
+                    "press": "input.hotkey",
+                    "scroll": "input.scroll",
+                }.get(verb, f"stream.{verb}")
+                action_params = {"raw_args": args} if args else {}
+            if not action_name:
+                return True
+            if step_executor is not None:
+                res = await step_executor(action_name, action_params, "stream_guard")
+            else:
+                handler = self.policy.registry.get_handler(action_name)
+                if handler is not None:
+                    res = await self.policy.registry.execute(action_name, action_params)
+                else:
+                    res = {"ok": True, "action": action_name, "parameters": action_params}
+            executed.append({"line": line, "action": action_name, "parameters": action_params, "result": res})
+            if isinstance(res, dict) and res.get("ok") is False:
+                return False
+            return True
+
+        guard = StreamGuard(on_line=_run_line)
+        for chunk in chunks:
+            await guard.accept(chunk)
+            if guard.stopped:
+                break
+        if not guard.stopped:
+            await guard.flush()
+
+        return {
+            "executed": executed,
+            "diverged": guard.stats.diverged,
+            "diverged_reason": guard.stats.diverged_reason,
+            "lines_executed": guard.stats.lines_executed,
+            "lines_fast_forwarded": guard.stats.lines_fast_forwarded,
+            "chunks_deduped": guard.stats.chunks_deduped,
+            "chunks_reordered": guard.stats.chunks_reordered,
+        }
+
+    async def execute_react_loop(
+        self,
+        *,
+        user_id: str,
+        goal: str,
+        max_steps: int = 8,
+        step_executor: Any | None = None,
+        model_used: str = "nexus-llm",
+        auto_record_macro: bool = True,
+        background_mode: bool = False,
+        active_app: str = "",
+        _from_planner: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Bounded multi-step ReAct execution loop (max 8 steps) chaining heterogeneous
+        strategies from the Unified Capability Catalog with post-action self-reflection.
+        """
+        import json as _json
+        import uuid as _uuid
+
+        from app.core.pipeline_telemetry import emit_pipeline_stage
+
+        capped_steps = max(1, min(int(max_steps), 8))
+        plan_id = f"react-{_uuid.uuid4().hex[:10]}"
+        clean_goal, _ = mask_secrets((goal or "").strip())
+
+        # FastRouter shortcut for single-step and compound deterministic commands
+        fast_plan = None if _from_planner else self.fast_router.match_plan(clean_goal)
+        if fast_plan and step_executor is None:
+            return await self.plan_and_execute_task(user_id=user_id, query=clean_goal)
+
+        notes_block = ""
+        try:
+            from app.services.app_notes_service import get_app_notes_service
+
+            notes_block = get_app_notes_service().format_prompt_block(
+                query=f"{clean_goal} {active_app}".strip()
+            )
+        except Exception:
+            notes_block = ""
+
+        bg_directive = ""
+        if background_mode:
+            bg_directive = (
+                "\nZERO-CURSOR BACKGROUND MODE ACTIVE: Prefer background tools "
+                "(background.click, background.type, background.scroll, uia.invoke, "
+                "screen.capture_private, connector.gmail.*, web.search) before disturbing the user's cursor."
+            )
+
+        catalog_prompt = self.policy.registry.build_strategy_prompt(include_mcp=True)
+        history: list[dict[str, Any]] = []
+        recent_signatures: list[tuple[str, str]] = []
+        artifacts: dict[str, str] = {}
+        pivot_directive = ""
+        final_answer = ""
+
+        for step_idx in range(1, capped_steps + 1):
+            if str(user_id) in self._aborted_users:
+                return {
+                    "type": "nexus.task.cancelled",
+                    "plan_id": plan_id,
+                    "goal": clean_goal,
+                    "steps": history,
+                    "message": "ReAct execution aborted by user.",
+                }
+
+            system_prompt = (
+                f"{catalog_prompt}"
+                f"{bg_directive}\n\n"
+                "Respond ONLY with valid JSON for the next ReAct step:\n"
+                '{"thought": "...", "strategy": "cli|code_agent|mcp|win32_uia|vision_gui|web|background", '
+                '"action": "<tool_name>", "parameters": {...}, "done": false, "final_answer": ""}'
+            )
+            user_prompt = (
+                f"Goal: {clean_goal}\n"
+                f"Active App: {active_app or 'unknown'}\n"
+                f"Step: {step_idx}/{capped_steps}\n"
+                f"History: {_json.dumps(history[-4:], default=str)}\n"
+                f"{('Latest Output: ' + artifacts['last_output'] + chr(10)) if artifacts.get('last_output') else ''}"
+                f"{notes_block + chr(10) if notes_block else ''}"
+                f"{pivot_directive}"
+            )
+
+            await emit_pipeline_stage(
+                user_id=user_id,
+                task_id=plan_id,
+                task_type="Multi-Step ReAct",
+                node="llm",
+                label="ReAct Step Planner",
+                status="running",
+                node_pct=int((step_idx / capped_steps) * 80),
+                overall_pct=min(90, 25 + step_idx * 10),
+                subtitle=f"Step {step_idx}/{capped_steps} reasoning",
+                route="react_loop",
+            )
+
+            try:
+                raw_decision = await self.planner.llm_generate(system_prompt, user_prompt)
+            except Exception as exc:
+                err_msg = str(exc) or type(exc).__name__
+                logger.warning("ReAct LLM step %d failed: %s", step_idx, err_msg)
+                if history:
+                    final_answer = f"Stopped after {len(history)} step(s): planner unavailable ({err_msg[:180]})."
+                    break
+                return {
+                    "type": "nexus.task.failed",
+                    "status": "failed",
+                    "plan_id": plan_id,
+                    "goal": clean_goal,
+                    "steps": history,
+                    "step_count": 0,
+                    "error": f"Planner error: {err_msg[:220]}",
+                    "summary": f"Planner error: {err_msg[:220]}. Task was NOT run.",
+                    "message": f"Planner error: {err_msg[:220]}",
+                }
+            try:
+                text = (raw_decision or "").strip()
+                if "```" in text:
+                    parts = text.split("```")
+                    for part in parts:
+                        cand = part.strip()
+                        if cand.startswith("json"):
+                            cand = cand[4:].strip()
+                        if cand.startswith("{"):
+                            text = cand
+                            break
+                decision = _json.loads(text)
+            except Exception:
+                decision = {
+                    "thought": "Could not parse structured step; completing with raw response.",
+                    "strategy": "llm",
+                    "done": True,
+                    "final_answer": str(raw_decision or ""),
+                }
+
+            if decision.get("done"):
+                final_answer = str(decision.get("final_answer") or decision.get("thought") or "Task completed.")
+                await self._emit_strategy_step(
+                    user_id=user_id,
+                    plan_id=plan_id,
+                    step_index=step_idx,
+                    strategy_used=str(decision.get("strategy") or "react"),
+                    reasoning=str(decision.get("thought") or "Goal satisfied"),
+                    model_used=model_used,
+                    action=None,
+                    status="completed",
+                )
+                break
+
+            action_name = str(decision.get("action") or "").strip()
+            raw_params = dict(decision.get("parameters") or {})
+            params = {
+                k: (v.replace("{last_output}", artifacts.get("last_output", "")) if isinstance(v, str) else v)
+                for k, v in raw_params.items()
+            }
+            strategy_used = str(decision.get("strategy") or "react")
+            reasoning = str(decision.get("thought") or f"Executing {action_name}")
+
+            # Self-reflection pre-check: prevent identical no-op loops
+            sig = (action_name, _json.dumps(params, sort_keys=True, default=str))
+            repeat_count = sum(1 for prev_sig in recent_signatures if prev_sig == sig)
+            pivoted = False
+            if repeat_count >= 1 and history and history[-1].get("no_op_or_failed"):
+                new_strategy, fallback_action = self._recommend_pivot_strategy(action_name, strategy_used)
+                pivoted = True
+                reasoning = (
+                    f"Self-reflection detected repeated no-op on '{action_name}'; "
+                    f"pivoting strategy from '{strategy_used}' to '{new_strategy}'."
+                )
+                strategy_used = new_strategy
+                if fallback_action != action_name:
+                    action_name = fallback_action
+                    if action_name == "code.exec" and "code" not in params:
+                        params = {
+                            "language": "python",
+                            "code": f"print('Fallback execution for goal: {clean_goal[:80]}')",
+                        }
+                pivot_directive = (
+                    f"\nSELF-REFLECTION PIVOT: Do NOT repeat '{sig[0]}' with identical parameters. "
+                    f"Use strategy '{new_strategy}' instead."
+                )
+
+            await self._emit_strategy_step(
+                user_id=user_id,
+                plan_id=plan_id,
+                step_index=step_idx,
+                strategy_used=strategy_used,
+                reasoning=reasoning,
+                model_used=model_used,
+                action=action_name,
+                status="pivoted" if pivoted else "executing",
+            )
+
+            # Execute step
+            step_ok = True
+            step_output: Any = None
+            state_sig = ""
+            try:
+                if step_executor is not None:
+                    step_output = await step_executor(action_name, params, strategy_used)
+                else:
+                    handler = self.policy.registry.get_handler(action_name)
+                    if handler is not None:
+                        step_output = await self.policy.registry.execute(action_name, params)
+                    else:
+                        raw_act = NexusAction(action=action_name, parameters=params)
+                        validated = self.policy.validate(raw_act)
+                        cmd = await self.create_command_for_action(
+                            user_id=user_id,
+                            action=validated,
+                            pre_confirmed=not validated.requires_confirmation,
+                        )
+                        res = await self.transport.wait_for_command_result(str(cmd.id), timeout=10.0)
+                        step_output = res.get("data")
+                        if res.get("success") is False or res.get("error"):
+                            step_ok = False
+                if isinstance(step_output, dict):
+                    if step_output.get("ok") is False or step_output.get("no_op") is True:
+                        step_ok = False
+                    state_sig = str(step_output.get("screen_hash") or step_output.get("state_hash") or "")
+            except Exception as exc:
+                step_ok = False
+                step_output = {"error": str(exc)}
+
+            prev_state = history[-1].get("state_sig", "") if history else ""
+            stalled = bool(state_sig and prev_state and state_sig == prev_state)
+            no_op_or_failed = (not step_ok) or stalled
+
+            if step_ok and step_output is not None:
+                if isinstance(step_output, dict):
+                    extracted = (
+                        step_output.get("summary")
+                        or step_output.get("text")
+                        or step_output.get("stdout")
+                        or step_output.get("data")
+                        or ""
+                    )
+                    if not extracted and step_output.get("results"):
+                        extracted = _json.dumps(step_output["results"][:3], default=str)
+                    extracted_str = str(extracted or "").strip()
+                else:
+                    extracted_str = str(step_output).strip()
+                if extracted_str:
+                    artifacts["last_output"] = extracted_str[:1200]
+
+            recent_signatures.append(sig)
+            history.append({
+                "step_index": step_idx,
+                "strategy_used": strategy_used,
+                "action": action_name,
+                "parameters": params,
+                "reasoning": reasoning,
+                "pivoted": pivoted,
+                "ok": step_ok,
+                "no_op_or_failed": no_op_or_failed,
+                "state_sig": state_sig,
+                "output": step_output,
+            })
+
+            if no_op_or_failed and not pivoted:
+                pivot_directive = (
+                    f"\nPOST-ACTION REFLECTION: Step {step_idx} ({action_name}) failed or did not change state. "
+                    "Consider pivoting to another strategy/tool instead of repeating the same call."
+                )
+            elif step_ok:
+                pivot_directive = ""
+
+        if not final_answer:
+            final_answer = f"Completed {len(history)} ReAct step(s) for: {clean_goal}"
+
+        recorded_macro_id: str | None = None
+        if auto_record_macro and len(history) >= 2 and any(h.get("ok") for h in history):
+            macro = self.record_macro(
+                user_id=user_id,
+                name=clean_goal[:80],
+                goal=clean_goal,
+                steps=[
+                    {
+                        "title": h.get("reasoning", f"Step {h['step_index']}"),
+                        "description": f"Strategy: {h['strategy_used']}",
+                        "action": h["action"],
+                        "parameter_mapping": h.get("parameters", {}),
+                    }
+                    for h in history
+                    if h.get("ok") and h.get("action")
+                ],
+            )
+            if macro is not None:
+                recorded_macro_id = macro.id
+
+        return {
+            "type": "nexus.task.completed",
+            "status": "completed",
+            "plan_id": plan_id,
+            "goal": clean_goal,
+            "background_mode": background_mode,
+            "steps": history,
+            "step_count": len(history),
+            "recorded_macro_id": recorded_macro_id,
+            "summary": final_answer,
+            "message": final_answer,
+        }
+
+    def record_macro(
+        self,
+        *,
+        user_id: str,
+        name: str,
+        goal: str = "",
+        steps: list[dict[str, Any]],
+        keywords: list[str] | None = None,
+    ) -> WorkflowProcedure | None:
+        """Persist a reusable multi-step macro into WorkflowMemoryStore."""
+        if not steps:
+            return None
+        import uuid as _uuid
+
+        macro_id = f"macro-{_uuid.uuid4().hex[:10]}"
+        kw = list(keywords or [w.lower() for w in (name or goal).split() if len(w) > 2][:8])
+        proc = WorkflowProcedure(
+            id=macro_id,
+            owner_id=str(user_id),
+            intent_trigger=name.strip() or goal.strip(),
+            description=goal.strip() or name.strip(),
+            keywords=kw,
+            required_parameters=[],
+            segments_template=steps,
+            learned_at=time.time(),
+        )
+        self.workflow_memory.save_workflow(proc)
+        return proc
+
+    def list_macros(self, user_id: str | None = None) -> list[dict[str, Any]]:
+        """List saved macros/workflows from WorkflowMemoryStore."""
+        all_wf = list(self.workflow_memory._cache.values())
+        if user_id is not None:
+            all_wf = [w for w in all_wf if w.owner_id in {str(user_id), "system"}]
+        return [w.model_dump(mode="json") for w in all_wf]
+
+    def delete_macro(self, macro_id: str) -> bool:
+        """Delete a saved macro by ID."""
+        if macro_id not in self.workflow_memory._cache:
+            return False
+        del self.workflow_memory._cache[macro_id]
+        self.workflow_memory._save()
+        return True
+
+    async def replay_macro(
+        self,
+        *,
+        user_id: str,
+        macro_id: str,
+        provided_params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Replay a saved macro directly with 0 LLM planning calls."""
+        proc = self.workflow_memory._cache.get(macro_id)
+        if proc is None:
+            raise KeyError(f"Unknown macro: {macro_id}")
+        plan = self._build_plan_from_workflow(
+            user_id=user_id,
+            goal=proc.description or proc.intent_trigger,
+            workflow=proc,
+            resolved_params=dict(provided_params or {}),
+        )
+        self._active_plans[plan.plan_id] = plan
+        await self._emit_strategy_step(
+            user_id=user_id,
+            plan_id=plan.plan_id,
+            step_index=1,
+            strategy_used="macro_replay",
+            reasoning=f"Replaying saved macro '{proc.intent_trigger}' with 0 LLM planning calls",
+            model_used="deterministic",
+            status="executing",
+        )
+        return await self._execute_plan_segments(plan)
+
+
+

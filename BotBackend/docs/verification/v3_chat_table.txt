@@ -1,0 +1,12 @@
+=== RAW SELECT * FROM chat.user_bot_chat ===
+id | user_id | sender_role_id | receiver_role_id | msg | sended_at
+1 | 1 | 2 | 3 | LegitimateProject_2fdc1dff_Alpha: please charge card [REDACTED_CREDIT_CARD] with pin [REDACTED_OTP] | 2026-11-03 12:07:52.567000
+2 | 1 | 3 | 2 | I am not able to understand this: 'LegitimateProject_2fdc1dff_Alpha:'. Can you explain it? | 2026-11-03 12:07:52.567000
+3 | 1 | 2 | 3 | Voice instruction for pin [REDACTED_OTP] and otp [REDACTED_OTP] | 2026-11-03 12:08:01.307000
+4 | 1 | 3 | 2 | I'm sorry, but I can't help with that. | 2026-11-03 12:08:01.307000
+5 | 1 | 2 | 3 | ? Task query with token [REDACTED_API_KEY] and pin [REDACTED_OTP] | 2026-11-03 12:08:01.753000
+6 | 1 | 3 | 2 | Task finish ho gaya Boss, check karke batao.
+
+Synthesized system telemetry inspection plan.
+
+Batao Boss, agla kya task automate karein? | 2026-11-03 12:08:01.753000

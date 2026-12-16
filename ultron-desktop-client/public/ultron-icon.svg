@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <radialGradient id="ultron-bg" cx="50%" cy="42%" r="58%">
+      <stop offset="0%" stop-color="#13213d" />
+      <stop offset="65%" stop-color="#090f1d" />
+      <stop offset="100%" stop-color="#04070e" />
+    </radialGradient>
+    <linearGradient id="ultron-cyan" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7ef2ff" />
+      <stop offset="100%" stop-color="#22a7e5" />
+    </linearGradient>
+    <linearGradient id="ultron-crimson" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ff6b81" />
+      <stop offset="100%" stop-color="#dc2646" />
+    </linearGradient>
+    <filter id="ultron-glow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="1.6" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Obsidian octagonal neural housing -->
+  <polygon
+    points="20,4 44,4 60,20 60,44 44,60 20,60 4,44 4,20"
+    fill="url(#ultron-bg)"
+    stroke="#1f3154"
+    stroke-width="2"
+  />
+
+  <!-- Outer segmented cyan HUD arc -->
+  <circle
+    cx="32"
+    cy="32"
+    r="24"
+    stroke="url(#ultron-cyan)"
+    stroke-width="2"
+    stroke-dasharray="22 8 10 8"
+    stroke-linecap="round"
+    opacity="0.9"
+  />
+
+  <!-- Inner crimson containment ring -->
+  <circle
+    cx="32"
+    cy="32"
+    r="18"
+    stroke="url(#ultron-crimson)"
+    stroke-width="1.6"
+    stroke-dasharray="14 6 6 6"
+    stroke-linecap="round"
+    opacity="0.85"
+  />
+
+  <!-- Geometric ULTRON U/crest chassis -->
+  <path
+    d="M19 20 L25 20 L25 36 L32 42 L39 36 L39 20 L45 20 L45 38.5 L32 50 L19 38.5 Z"
+    fill="#14203b"
+    stroke="url(#ultron-cyan)"
+    stroke-width="1.8"
+    stroke-linejoin="round"
+  />
+
+  <!-- Crimson tactical side chevrons -->
+  <path d="M13 26 L17 32 L13 38" stroke="url(#ultron-crimson)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M51 26 L47 32 L51 38" stroke="url(#ultron-crimson)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Central neural reactor core -->
+  <polygon
+    points="32,21 37,28 32,35 27,28"
+    fill="url(#ultron-crimson)"
+    filter="url(#ultron-glow)"
+  />
+  <circle cx="32" cy="28" r="2.2" fill="#9bf6ff" />
+</svg>

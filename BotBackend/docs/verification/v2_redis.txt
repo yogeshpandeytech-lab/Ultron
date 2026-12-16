@@ -1,0 +1,17 @@
+=== SCAN ALL KEYS FROM REAL REDIS ===
+KEY | TTL | TYPE | WRITTEN_BY
+KEY: auth:lockout:canary_owner@local.dev:127.0.0.1 | TTL: 273s | TYPE: string | WRITTEN_BY: app
+KEY: chat_history:1 | TTL: 28672s | TYPE: list | WRITTEN_BY: app
+KEY: chat_history:conv_canary_2fdc1dff | TTL: 28790s | TYPE: list | WRITTEN_BY: app
+KEY: chat_history:voice_2fdc1dff | TTL: 28799s | TYPE: list | WRITTEN_BY: app
+KEY: nexus:active_clients | TTL: 29s | TYPE: set | WRITTEN_BY: app
+KEY: nexus:plan:48c8e32f-80c4-4933-aef2-2602f9a225d3 | TTL: 3599s | TYPE: string | WRITTEN_BY: app
+KEY: nexus:plan:d5782573-7e81-454c-8bfd-fd846e6b24da | TTL: 3599s | TYPE: string | WRITTEN_BY: app
+KEY: ratelimit:global:127.0.0.1 | TTL: 52s | TYPE: string | WRITTEN_BY: app
+KEY: rl:auth:ip:127.0.0.1 | TTL: 663s | TYPE: string | WRITTEN_BY: app
+KEY: rl:chat:message:ip:127.0.0.1 | TTL: 34s | TYPE: string | WRITTEN_BY: app
+KEY: rl:chat:message:user:1 | TTL: 34s | TYPE: string | WRITTEN_BY: app
+KEY: rl:documents:ip:127.0.0.1 | TTL: 60s | TYPE: string | WRITTEN_BY: app
+KEY: rl:documents:user:1 | TTL: 60s | TYPE: string | WRITTEN_BY: app
+KEY: rl:speech:transcribe:ip:127.0.0.1 | TTL: 60s | TYPE: string | WRITTEN_BY: app
+KEY: rl:speech:transcribe:user:1 | TTL: 60s | TYPE: string | WRITTEN_BY: app

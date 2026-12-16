@@ -1,0 +1,12 @@
+=== REAL APP LOG FILE: C:\Users\hp\Desktop\jarvesh\BotBackend\logs\2026-11-03\app.log ===
+Lines written for each ingress:
+2026-11-03 17:37:35 | INFO     | app                                 | Ingress 0 [auth_login_fail] triggered auth:lockout:* in Redis | asctime='2026-11-03 17:37:35'
+2026-11-03 17:37:52 | INFO     | app                                 | Ingress 1 [chat_rest] endpoint response status=200 | asctime='2026-11-03 17:37:52'
+2026-11-03 17:37:54 | INFO     | app                                 | Ingress 2 [chat_ws] real handler executed turn | asctime='2026-11-03 17:37:54'
+2026-11-03 17:38:01 | INFO     | app                                 | Ingress 3 [voice_flow] real /ws/nexus voice pipeline executed | asctime='2026-11-03 17:38:01'
+2026-11-03 17:38:01 | INFO     | app                                 | Ingress 4 [nexus_task] real /ws/nexus task handler executed | asctime='2026-11-03 17:38:01'
+2026-11-03 17:38:01 | INFO     | app                                 | Ingress 5 [clarification_reply] real /ws/nexus clarification handler executed | asctime='2026-11-03 17:38:01'
+2026-11-03 17:38:02 | INFO     | app                                 | Ingress 6 [speech_transcribe] real endpoint executed status=200 | asctime='2026-11-03 17:38:02'
+2026-11-03 17:38:02 | INFO     | app                                 | Ingress 7 [document_uploadPdf] indexed PDF chunk text len=86 | asctime='2026-11-03 17:38:02'
+2026-11-03 17:38:02 | INFO     | app                                 | Ingress 7 [document_uploadPdf] real endpoint executed status=200 | asctime='2026-11-03 17:38:02'
+2026-11-03 17:38:02 | INFO     | app                                 | Ingress 8 [imap_intake: NOT WIRED (function only)] subject len=19 body len=68 | asctime='2026-11-03 17:38:02'
