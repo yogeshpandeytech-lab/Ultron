@@ -142,3 +142,52 @@ async def test_model_router_discovers_supertonic_and_faster_whisper(tmp_path: Pa
     assert "supertonic-3" in providers["supertonic"]["models"]["tts"]
     assert "faster_whisper" in providers
     assert "large-v3-turbo" in providers["faster_whisper"]["models"]["stt"]
+
+
+def test_os_awareness_prompt_and_browser_navigate_fallback():
+    reg = build_default_registry()
+    prompt = reg.build_strategy_prompt(include_mcp=False)
+    assert "Runtime OS:" in prompt
+    assert "Teams search=`Ctrl+E`" in prompt
+
+
+@pytest.mark.asyncio
+async def test_notification_deep_analysis_and_approve_to_send(tmp_path: Path):
+    from httpx import ASGITransport, AsyncClient
+    from app.core.middleware.jwt_handler import get_current_user
+    from app.main import create_app
+    from app.services import notification_drafts
+
+    temp_state = tmp_path / "inbox_state.json"
+    app = create_app()
+    app.dependency_overrides[get_current_user] = lambda: {"UserId": 1, "role": "admin"}
+
+    with (
+        patch.object(notification_drafts, "_STATE_FILE", temp_state),
+        patch.object(notification_drafts, "_generate_reply_draft", new=AsyncMock(return_value="Joining in 2 mins!")),
+    ):
+        notification_drafts.record_notification({
+            "id": "n-101",
+            "app": "Microsoft Teams",
+            "title": "Rajender Sharma",
+            "body": "Urgent: 4:00 PM IST staging check starting now?",
+            "timestamp": 1700000000,
+        })
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8000") as client:
+            r1 = await client.post("/api/v1/inbox/analyze", json={"notification_id": "n-101"})
+            assert r1.status_code == 200
+            data = r1.json()
+            assert data["importance"] in {"critical", "high"}
+            assert data["score"] >= 75
+            draft_id = data["draft"]["id"]
+
+            r2 = await client.post(
+                f"/api/v1/inbox/drafts/{draft_id}/approve-and-send",
+                json={"reply_text": "Joining right now!"},
+            )
+            assert r2.status_code == 200
+            body2 = r2.json()
+            assert body2["status"] == "approved"
+            assert "Rajender Sharma" in body2["recommended_task"]
+            assert body2["draft"]["status"] == "sent"

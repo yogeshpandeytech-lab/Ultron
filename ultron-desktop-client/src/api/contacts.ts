@@ -59,6 +59,12 @@ export interface ContactUpdatePayload {
   phone?: string | null;
   notes?: string | null;
   last_contact_date?: string | null;
+  dates?: {
+    date_type: string;
+    date_value: string;
+    label?: string | null;
+    reminder_days_before?: number;
+  }[];
 }
 
 export interface VaultStatusResponse {

@@ -19,6 +19,7 @@ import { normalizeAmbientBriefing, type AmbientBriefing } from "../api/ambient";
 import type { EngineWarmupSnapshot } from "../api/adminConfig";
 import { getVoicePreferences, saveVoicePreferences } from "../lib/voicePreferences";
 import { createTask, todayDateString, updateTask } from "../api/organizer";
+import { fetchInbox } from "../api/inbox";
 import {
   reduceViewerState,
   handleRemoteTaskIntake,
@@ -1567,6 +1568,35 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     window.addEventListener("ultron:spotlight-command", onSpotlightCommand);
     return () => window.removeEventListener("ultron:spotlight-command", onSpotlightCommand);
   }, [dispatchTextCommand]);
+
+  // Proactive Notification Briefing on screen wake-up / return after idle
+  useEffect(() => {
+    let lastHiddenAt = 0;
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        lastHiddenAt = Date.now();
+        return;
+      }
+      if (document.visibilityState === "visible" && lastHiddenAt > 0 && Date.now() - lastHiddenAt >= 120_000) {
+        lastHiddenAt = 0;
+        void fetchInbox()
+          .then((inbox) => {
+            const pending = (inbox.drafts ?? []).filter((d) => d.status === "pending");
+            if (pending.length > 0) {
+              const top = pending[0];
+              const msg = `Welcome back! ${pending.length} important message(s) need approval (${top.app}: ${top.sender}).`;
+              addLog("info", msg);
+              toast.push("info", msg);
+            }
+          })
+          .catch(() => {
+            /* ignore when offline */
+          });
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [addLog, toast]);
 
   const dismissAmbientBriefing = useCallback(() => {
     setAmbientBriefing(null);

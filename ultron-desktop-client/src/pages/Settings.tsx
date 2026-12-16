@@ -12,6 +12,7 @@ import {
   type VoicePreferences,
 } from "../lib/voicePreferences";
 import { Icon } from "../components/Icon";
+import { Modal } from "../components/Modal";
 import { useToast } from "../components/Toast";
 import { getPrivacySettings, savePrivacySettings, type AllowlistEntry } from "../desktop/uiScan";
 import {
@@ -329,6 +330,11 @@ export function Settings() {
   const [oauthChallenge, setOauthChallenge] = useState<McpOAuthChallenge | null>(null);
   const [oauthWaitingId, setOauthWaitingId] = useState<string | null>(null);
   const [authTokenInput, setAuthTokenInput] = useState("");
+  const [inspectedTool, setInspectedTool] = useState<{
+    serverId: string;
+    serverName: string;
+    tool: McpToolInfo;
+  } | null>(null);
   const [authorizingMcp, setAuthorizingMcp] = useState(false);
 
   // Admin: AI Swarm & Governor state
@@ -2734,56 +2740,123 @@ export function Settings() {
               </div>
             )}
 
-            {oauthChallenge && (
-              <div className="callout" style={{ marginBottom: "14px", padding: "12px", borderRadius: "10px", border: "1px solid var(--accent)" }}>
-                <div className="row between wrap" style={{ gap: "8px" }}>
-                  <strong>
-                    🔑 Authorize {oauthChallenge.server_name} ({oauthChallenge.auth_mode === "oauth" ? "1-Click OAuth" : "Access Token"})
-                  </strong>
-                  <button type="button" className="ghost" style={{ padding: "2px 8px" }} onClick={() => { setOauthChallenge(null); setOauthWaitingId(null); }}>
-                    Close
-                  </button>
-                </div>
-                {oauthChallenge.auth_mode === "oauth" ? (
-                  <div className="row wrap" style={{ gap: "10px", marginTop: "8px" }}>
-                    <span className="small muted">
-                      {oauthWaitingId ? "Waiting for sign-in in browser... tools will connect live once approved." : "Sign in with your account to grant MCP access."}
-                    </span>
+            <Modal
+              open={Boolean(oauthChallenge)}
+              title={`🔑 Authorize ${oauthChallenge?.server_name ?? ""}`}
+              subtitle={oauthChallenge?.auth_mode === "oauth" ? "1-Click OAuth Sign-In" : "API Key / Personal Access Token"}
+              onClose={() => {
+                setOauthChallenge(null);
+                setOauthWaitingId(null);
+              }}
+              maxWidth={540}
+            >
+              {oauthChallenge && (
+                oauthChallenge.auth_mode === "oauth" ? (
+                  <div className="col" style={{ gap: "12px" }}>
+                    <p className="small muted" style={{ margin: 0 }}>
+                      {oauthWaitingId
+                        ? "Waiting for sign-in in browser... tools will connect live once approved."
+                        : "Click below to open the provider's official OAuth sign-in page."}
+                    </p>
                     {oauthChallenge.auth_url && (
-                      <button
-                        type="button"
-                        className="primary"
-                        onClick={() => void triggerMcpOAuthFlow(oauthChallenge)}
-                      >
-                        Open Sign-In Window
-                      </button>
+                      <div className="row wrap" style={{ gap: "8px" }}>
+                        <button
+                          type="button"
+                          className="primary"
+                          onClick={() => void triggerMcpOAuthFlow(oauthChallenge)}
+                        >
+                          Open Sign-In Window ↗
+                        </button>
+                      </div>
                     )}
                   </div>
                 ) : (
-                  <form onSubmit={(e) => void handleSubmitTokenAuth(e)} className="row wrap" style={{ gap: "8px", marginTop: "8px" }}>
-                    <span className="small muted" style={{ flexBasis: "100%" }}>
+                  <form onSubmit={(e) => void handleSubmitTokenAuth(e)} className="col" style={{ gap: "12px" }}>
+                    <p className="small muted" style={{ margin: 0 }}>
                       {oauthChallenge.hint || "Paste your access token or API key to connect immediately."}
-                    </span>
+                    </p>
                     <input
                       type="password"
                       value={authTokenInput}
                       onChange={(e) => setAuthTokenInput(e.target.value)}
                       placeholder={oauthChallenge.env_key ? `Enter ${oauthChallenge.env_key}` : "Paste Bearer token / PAT..."}
-                      style={{ flex: "1 1 240px" }}
+                      style={{ width: "100%" }}
                       required
                     />
-                    {oauthChallenge.auth_help_url && (
-                      <button type="button" className="ghost" onClick={() => void openExternal(oauthChallenge.auth_help_url!)}>
-                        Get Token ↗
+                    <div className="row wrap" style={{ justifyContent: "space-between", gap: "8px" }}>
+                      {oauthChallenge.auth_help_url ? (
+                        <button
+                          type="button"
+                          className="ghost"
+                          onClick={() => void openExternal(oauthChallenge.auth_help_url!)}
+                        >
+                          Get Token / Open Provider Site ↗
+                        </button>
+                      ) : <span />}
+                      <button type="submit" className="primary" disabled={authorizingMcp || !authTokenInput.trim()}>
+                        {authorizingMcp ? "Connecting..." : "Authorize & Connect Live"}
                       </button>
-                    )}
-                    <button type="submit" className="primary" disabled={authorizingMcp || !authTokenInput.trim()}>
-                      {authorizingMcp ? "Connecting..." : "Authorize & Connect Live"}
-                    </button>
+                    </div>
                   </form>
-                )}
-              </div>
-            )}
+                )
+              )}
+            </Modal>
+
+            <Modal
+              open={Boolean(inspectedTool)}
+              title={inspectedTool ? `🔧 ${inspectedTool.tool.name}` : "Tool Details"}
+              subtitle={inspectedTool ? `Server: ${inspectedTool.serverName} · Risk: ${inspectedTool.tool.risk.toUpperCase()}` : ""}
+              onClose={() => setInspectedTool(null)}
+              maxWidth={620}
+              footer={
+                inspectedTool && (
+                  <>
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => {
+                        const target = inspectedTool;
+                        void handleToggleMcpTool(target.serverId, target.tool);
+                        setInspectedTool((prev) =>
+                          prev ? { ...prev, tool: { ...prev.tool, enabled: !prev.tool.enabled } } : null,
+                        );
+                      }}
+                    >
+                      {inspectedTool.tool.enabled ? "Disable Tool" : "Enable Tool"}
+                    </button>
+                    <button type="button" className="primary" onClick={() => setInspectedTool(null)}>
+                      Close
+                    </button>
+                  </>
+                )
+              }
+            >
+              {inspectedTool && (
+                <div className="col" style={{ gap: "10px" }}>
+                  <p style={{ margin: 0, whiteSpace: "pre-wrap", lineHeight: 1.55 }}>
+                    {inspectedTool.tool.description || "No description provided by this MCP server."}
+                  </p>
+                  {inspectedTool.tool.input_schema && (
+                    <div>
+                      <span className="small muted">Parameters Schema:</span>
+                      <pre
+                        style={{
+                          margin: "6px 0 0",
+                          padding: "10px",
+                          borderRadius: "8px",
+                          background: "var(--bg2)",
+                          fontSize: "0.78rem",
+                          overflowX: "auto",
+                          maxHeight: "220px",
+                        }}
+                      >
+                        {JSON.stringify(inspectedTool.tool.input_schema, null, 2)}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              )}
+            </Modal>
 
             {mcpLoading && !mcpLoaded ? (
               <p className="muted">Loading MCP servers...</p>
@@ -2886,23 +2959,34 @@ export function Settings() {
                             const toolKey = `${srv.id}:${tool.name}`;
                             const busy = togglingToolKey === toolKey;
                             return (
-                              <div key={toolKey} className="mcp-tool-row">
-                                <div className="col" style={{ gap: "2px", minWidth: 0, flex: 1 }}>
-                                  <div className="row wrap" style={{ gap: "6px" }}>
-                                    <span className="mono-env-key">{tool.name}</span>
-                                    <span className={`risk-badge risk-${tool.risk}`}>{tool.risk}</span>
-                                  </div>
-                                  {tool.description && <span className="muted small">{tool.description}</span>}
+                              <div
+                                key={toolKey}
+                                className="mcp-tool-chip"
+                                role="button"
+                                tabIndex={0}
+                                title="Click to inspect full tool documentation & parameters"
+                                onClick={() => setInspectedTool({ serverId: srv.id, serverName: srv.name, tool })}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    setInspectedTool({ serverId: srv.id, serverName: srv.name, tool });
+                                  }
+                                }}
+                              >
+                                <div className="row" style={{ gap: "6px", minWidth: 0, flex: 1 }}>
+                                  <span style={{ fontSize: "13px" }}>🔧</span>
+                                  <span className="mcp-tool-chip-title">{tool.name}</span>
                                 </div>
-                                <label className="check" style={{ cursor: "pointer" }}>
+                                <div className="row" style={{ gap: "6px", flex: "none" }} onClick={(e) => e.stopPropagation()}>
+                                  <span className={`risk-badge risk-${tool.risk}`}>{tool.risk}</span>
                                   <input
                                     type="checkbox"
+                                    aria-label={`Toggle ${tool.name}`}
                                     checked={tool.enabled}
                                     disabled={busy}
                                     onChange={() => void handleToggleMcpTool(srv.id, tool)}
                                   />
-                                  <span className="small">{tool.enabled ? "Active" : "Off"}</span>
-                                </label>
+                                </div>
                               </div>
                             );
                           })}

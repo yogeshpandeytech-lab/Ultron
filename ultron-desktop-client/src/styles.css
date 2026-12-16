@@ -6,15 +6,18 @@
   color-scheme: dark;
 }
 :root[data-theme="light"] {
-  --bg: #f3f5fb; --bg2: #e9edf7; --panel: #ffffff; --panel2: #f0f3fb; --line: #d9dfee80; --line-solid: #d3daeb;
-  --text: #16203a; --muted: #5c6a8c; --accent: #0b8fd1; --accent2: #5a4de0; --shadow: 0 8px 24px rgba(30, 50, 100, .12);
+  --bg: #f4f6fb; --bg2: #e8edf7; --panel: #ffffff; --panel2: #f1f5f9; --line: #cbd5e199; --line-solid: #cbd5e1;
+  --text: #0f172a; --muted: #475569; --accent: #0284c7; --accent2: #4f46e5; --shadow: 0 8px 24px rgba(15, 23, 42, .08);
   color-scheme: light;
 }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 body { background: radial-gradient(1200px 600px at 80% -10%, #1b2a5a55, transparent), var(--bg); color: var(--text);
-  font: 14px/1.55 "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif; }
-:root[data-theme="light"] body { background: var(--bg); }
+  font: 14px/1.55 "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+:root[data-theme="light"] body { background: var(--bg); font-weight: 450; }
+:root[data-theme="light"] h1, :root[data-theme="light"] h2, :root[data-theme="light"] h3, :root[data-theme="light"] strong { color: #0b1324; font-weight: 650; }
+:root[data-theme="light"] input::placeholder, :root[data-theme="light"] textarea::placeholder { color: #64748b; }
 h1, h2, h3, p { margin: 0 0 8px; } h2 { font-size: 20px; } h3 { font-size: 15px; display: flex; align-items: center; gap: 8px; }
 a { color: var(--accent); }
 .muted { color: var(--muted); } .small { font-size: 12px; } .full { flex-basis: 100%; } .accent { color: var(--accent); } .bad-text { color: var(--bad); }
@@ -1700,10 +1703,33 @@ body.widget-body #root {
 }
 .mcp-tools-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 8px;
   padding-top: 10px;
   border-top: 1px solid var(--line-solid);
+}
+.mcp-tool-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line-solid);
+  background: var(--panel2);
+  cursor: pointer;
+  transition: border-color .15s ease, transform .1s ease;
+}
+.mcp-tool-chip:hover {
+  border-color: var(--accent);
+}
+.mcp-tool-chip-title {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .mcp-tool-row {
   display: flex;

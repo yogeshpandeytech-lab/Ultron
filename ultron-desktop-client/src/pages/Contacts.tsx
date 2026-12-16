@@ -172,6 +172,7 @@ export function Contacts() {
           phone: formPhone.trim() || null,
           notes: formNotes || null,
           last_contact_date: formLastContact || null,
+          dates: formDates.filter((d) => d.date_value),
         });
         toast.push("ok", "Contact updated");
       } else {
@@ -524,61 +525,59 @@ export function Contacts() {
                 />
               </label>
 
-              {/* Dates list editor (on add contact) */}
-              {!editingContact && (
-                <div style={{ marginTop: 8 }}>
-                  <div className="row between">
-                    <span className="small muted">Important Dates (Birthdays, Anniversaries)</span>
-                    <button type="button" className="ghost mini" onClick={addDateRow}>
-                      + Add Date
-                    </button>
-                  </div>
-                  <div className="dates-editor-container">
-                    {formDates.map((d, idx) => (
-                      <div key={idx} className="row gap wrap" style={{ marginTop: 6, background: "var(--bg2)", padding: 8, borderRadius: 8 }}>
-                        <select
-                          value={d.date_type}
-                          onChange={(e) => updateDateRow(idx, "date_type", e.target.value)}
-                          style={{ width: 120 }}
-                        >
-                          <option value="birthday">Birthday</option>
-                          <option value="anniversary">Anniversary</option>
-                          <option value="custom">Custom</option>
-                        </select>
+              {/* Dates list editor (Add & Edit Contact) */}
+              <div style={{ marginTop: 8 }}>
+                <div className="row between">
+                  <span className="small muted">Important Dates (Birthdays, Anniversaries)</span>
+                  <button type="button" className="ghost mini" onClick={addDateRow}>
+                    + Add Date
+                  </button>
+                </div>
+                <div className="dates-editor-container">
+                  {formDates.map((d, idx) => (
+                    <div key={idx} className="row gap wrap" style={{ marginTop: 6, background: "var(--bg2)", padding: 8, borderRadius: 8 }}>
+                      <select
+                        value={d.date_type}
+                        onChange={(e) => updateDateRow(idx, "date_type", e.target.value)}
+                        style={{ width: 120 }}
+                      >
+                        <option value="birthday">Birthday</option>
+                        <option value="anniversary">Anniversary</option>
+                        <option value="custom">Custom</option>
+                      </select>
+                      <input
+                        type="date"
+                        value={d.date_value}
+                        onChange={(e) => updateDateRow(idx, "date_value", e.target.value)}
+                        required
+                        style={{ flex: 1 }}
+                      />
+                      {d.date_type === "custom" && (
                         <input
-                          type="date"
-                          value={d.date_value}
-                          onChange={(e) => updateDateRow(idx, "date_value", e.target.value)}
-                          required
+                          type="text"
+                          placeholder="Label (e.g. Graduation)"
+                          value={d.label}
+                          onChange={(e) => updateDateRow(idx, "label", e.target.value)}
                           style={{ flex: 1 }}
                         />
-                        {d.date_type === "custom" && (
-                          <input
-                            type="text"
-                            placeholder="Label (e.g. Graduation)"
-                            value={d.label}
-                            onChange={(e) => updateDateRow(idx, "label", e.target.value)}
-                            style={{ flex: 1 }}
-                          />
-                        )}
-                        <input
-                          type="number"
-                          placeholder="Remind days"
-                          title="Reminder days before"
-                          value={d.reminder_days_before}
-                          min={0}
-                          max={365}
-                          onChange={(e) => updateDateRow(idx, "reminder_days_before", parseInt(e.target.value) || 0)}
-                          style={{ width: 70 }}
-                        />
-                        <button type="button" className="ghost mini" onClick={() => removeDateRow(idx)}>
-                          ✕
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+                      )}
+                      <input
+                        type="number"
+                        placeholder="Remind days"
+                        title="Reminder days before"
+                        value={d.reminder_days_before}
+                        min={0}
+                        max={365}
+                        onChange={(e) => updateDateRow(idx, "reminder_days_before", parseInt(e.target.value) || 0)}
+                        style={{ width: 70 }}
+                      />
+                      <button type="button" className="ghost mini" onClick={() => removeDateRow(idx)}>
+                        ✕
+                      </button>
+                    </div>
+                  ))}
                 </div>
-              )}
+              </div>
 
               {/* Notes */}
               <label className="field" style={{ marginTop: 8 }}>

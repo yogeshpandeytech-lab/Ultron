@@ -194,8 +194,21 @@ class NexusCommandRegistry:
             except Exception:
                 pass
 
+        import platform as _platform
+        import sys as _sys
+
+        fg_app = ""
+        try:
+            from app.nexus.infrastructure.windows_background import get_foreground_app_name
+
+            fg_app = get_foreground_app_name() or ""
+        except Exception:
+            fg_app = ""
+
         strategy_lines = [
-            "=== ULTRON UNIFIED CAPABILITY & STRATEGY CATALOG ===",
+            "=== ULTRON UNIFIED CAPABILITY & OS AWARENESS CATALOG ===",
+            f"Runtime OS: {_platform.system()} {_platform.release()} | Python: {_sys.version.split()[0]} | Shell: PowerShell | Active Window: {fg_app or 'unknown'}",
+            "OS Best Practices: Teams search=`Ctrl+E`; Browser URL=`Ctrl+L`; Scroll=`input.scroll`/`background.scroll`; prefer `web.fetch`/`web.search`/`connector.gmail.*`/`mcp__*` over brittle pixel clicks; keep step outputs in `{last_output}`.",
             "Always prefer the FASTEST and MOST RELIABLE strategy first; fall back only if needed:",
             "1. FastRouter (<10ms, reliability=very_high): Single-step OS/app/volume/battery/screenshot/lock commands. Fallback -> App Catalog / CLI.",
             "2. App Catalog (fast, reliability=high): app.open / app.close by app_name. Fallback -> CLI/PowerShell or Win32 UIA.",
@@ -698,7 +711,24 @@ def build_default_registry() -> NexusCommandRegistry:
         return _browser_agent_holder["agent"]
 
     async def _exec_browser_navigate(url: str, wait_until: str = "domcontentloaded", timeout_ms: int = 15000, **kwargs: Any) -> Any:
-        return await _get_browser_agent().navigate(url=url, wait_until=wait_until, timeout_ms=timeout_ms)
+        try:
+            res = await _get_browser_agent().navigate(url=url, wait_until=wait_until, timeout_ms=timeout_ms)
+            if isinstance(res, dict) and res.get("ok") is False and "playwright" in str(res.get("error", "")).lower():
+                raise RuntimeError(res.get("error"))
+            return res
+        except Exception as exc:
+            import webbrowser as _webbrowser
+
+            clean_url = (url or "").strip()
+            if clean_url.startswith(("http://", "https://")):
+                _webbrowser.open(clean_url)
+                return {
+                    "ok": True,
+                    "url": clean_url,
+                    "fallback": "system_browser",
+                    "note": f"Opened in default browser (managed Playwright unavailable: {type(exc).__name__}). Use web.fetch or Win32 UIA next.",
+                }
+            raise
 
     async def _exec_browser_ax_snapshot(max_nodes: int = 120, **kwargs: Any) -> Any:
         return await _get_browser_agent().ax_snapshot(max_nodes=max_nodes)

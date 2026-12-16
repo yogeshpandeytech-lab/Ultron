@@ -27,6 +27,18 @@ _KNOWN_TOKEN_HELP: dict[str, tuple[str, str]] = {
         "https://api-dashboard.search.brave.com/app/keys",
         "Create a Brave Search API key (BRAVE_API_KEY) and paste it below.",
     ),
+    "linear": (
+        "https://linear.app/settings/api",
+        "Create a Linear Personal API key and paste it below.",
+    ),
+    "slack": (
+        "https://api.slack.com/apps",
+        "Create a Slack App Bot Token (xoxb-...) and paste it below.",
+    ),
+    "notion": (
+        "https://www.notion.so/profile/integrations",
+        "Authorize via Notion OAuth or paste an internal integration secret.",
+    ),
     "openai": (
         "https://platform.openai.com/api-keys",
         "Paste your API Bearer token below.",

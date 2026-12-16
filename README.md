@@ -10,16 +10,9 @@ ULTRON is a local-first, hybrid cloud/edge autonomous AI platform combining a **
 | :---: | :---: |
 | ![ULTRON Command Center](docs/screenshots/command-center.jpg) | ![ULTRON Voice & Tasks Console](docs/screenshots/voice-console.jpg) |
 
-| Chat Workspace | Tasks & Routines Scheduler |
+| Chat Workspace | MCP Hub & Internet Plugins Marketplace |
 | :---: | :---: |
-| ![ULTRON Chat Workspace](docs/screenshots/chat-workspace.jpg) | ![ULTRON Tasks & Routines](docs/screenshots/tasks-routines.jpg) |
-
-<details>
-<summary>More Views: MCP Hub & Internet Plugins Marketplace</summary>
-
-![ULTRON MCP Hub](docs/screenshots/mcp-hub.jpg)
-
-</details>
+| ![ULTRON Chat Workspace](docs/screenshots/chat-workspace.jpg) | ![ULTRON MCP Hub](docs/screenshots/mcp-hub.jpg) |
 
 ---
 

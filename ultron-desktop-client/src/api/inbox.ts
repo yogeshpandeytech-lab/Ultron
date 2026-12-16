@@ -45,3 +45,42 @@ export async function markDraftSent(draftId: string): Promise<ReplyDraftItem> {
   const res = await api.post<ReplyDraftItem>(`/inbox/drafts/${encodeURIComponent(draftId)}/sent`);
   return res.data;
 }
+
+export interface NotificationDeepAnalysis {
+  notification_id: string | number;
+  app: string;
+  title: string;
+  body: string;
+  importance: "critical" | "high" | "medium" | "low";
+  score: number;
+  reason: string;
+  summary: string;
+  recommended_reply: string;
+  draft: ReplyDraftItem;
+}
+
+export async function analyzeNotificationDeep(payload: {
+  notification_id?: string | number;
+  app?: string;
+  title?: string;
+  body?: string;
+}): Promise<NotificationDeepAnalysis> {
+  const res = await api.post<NotificationDeepAnalysis>("/inbox/analyze", {
+    notification_id: payload.notification_id != null ? String(payload.notification_id) : undefined,
+    app: payload.app ?? "",
+    title: payload.title ?? "",
+    body: payload.body ?? "",
+  });
+  return res.data;
+}
+
+export async function approveAndSendDraft(
+  draftId: string,
+  replyText?: string,
+): Promise<{ status: string; draft: ReplyDraftItem; recommended_task: string }> {
+  const res = await api.post<{ status: string; draft: ReplyDraftItem; recommended_task: string }>(
+    `/inbox/drafts/${encodeURIComponent(draftId)}/approve-and-send`,
+    { reply_text: replyText ?? null },
+  );
+  return res.data;
+}

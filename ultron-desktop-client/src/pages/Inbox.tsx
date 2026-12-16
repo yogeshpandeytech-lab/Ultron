@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
+  analyzeNotificationDeep,
+  approveAndSendDraft,
   dismissDraft,
   fetchInbox,
   markDraftSent,
   updateDraftReply,
+  type NotificationDeepAnalysis,
   type ReplyDraftItem,
   type SystemNotificationItem,
 } from "../api/inbox";
+import { Modal } from "../components/Modal";
 import { useToast } from "../components/Toast";
 import { useNexus } from "../hooks/NexusProvider";
 
@@ -20,6 +24,9 @@ export function Inbox() {
   const [drafts, setDrafts] = useState<ReplyDraftItem[]>([]);
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+  const [analysis, setAnalysis] = useState<NotificationDeepAnalysis | null>(null);
+  const [analysisReply, setAnalysisReply] = useState("");
+  const [analyzingId, setAnalyzingId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -68,6 +75,44 @@ export function Inbox() {
       void load();
     } catch {
       toast.push("error", "Failed to dismiss draft");
+    }
+  };
+
+  const handleDeepAnalyze = async (payload: {
+    notification_id?: string | number;
+    app?: string;
+    title?: string;
+    body?: string;
+  }) => {
+    const key = String(payload.notification_id ?? payload.title ?? "item");
+    setAnalyzingId(key);
+    try {
+      const res = await analyzeNotificationDeep(payload);
+      setAnalysis(res);
+      setAnalysisReply(res.recommended_reply || "");
+      void load();
+    } catch {
+      toast.push("error", "Could not analyze notification");
+    } finally {
+      setAnalyzingId(null);
+    }
+  };
+
+  const handleApproveAnalysisSend = async () => {
+    if (!analysis?.draft?.id || !analysisReply.trim()) return;
+    try {
+      const approved = await approveAndSendDraft(analysis.draft.id, analysisReply.trim());
+      const ok = nexus.runTask(approved.recommended_task);
+      setAnalysis(null);
+      if (ok) {
+        toast.push("ok", `Approved! Sending reply in ${analysis.app}`);
+        void load();
+        nav("/console");
+      } else {
+        toast.push("error", "Core WebSocket is offline — reconnect first");
+      }
+    } catch {
+      toast.push("error", "Could not approve and send reply");
     }
   };
 
@@ -148,21 +193,83 @@ export function Inbox() {
                   <div style={{ fontWeight: 600, fontSize: "0.85rem" }}>{n.app} · {n.title}</div>
                   {n.body && <div className="muted small">{n.body}</div>}
                 </div>
-                <button
-                  type="button"
-                  className="ghost"
-                  onClick={() => {
-                    nexus.runTask(`Open ${n.app} and handle notification: ${n.title}`);
-                    nav("/console");
-                  }}
-                >
-                  Act
-                </button>
+                <div className="row" style={{ gap: "8px" }}>
+                  <button
+                    type="button"
+                    className="ghost"
+                    disabled={analyzingId === String(n.id)}
+                    onClick={() =>
+                      void handleDeepAnalyze({
+                        notification_id: n.id,
+                        app: n.app,
+                        title: n.title,
+                        body: n.body,
+                      })
+                    }
+                  >
+                    {analyzingId === String(n.id) ? "Analyzing..." : "Deep Analyze"}
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => {
+                      nexus.runTask(`Open ${n.app} and handle notification: ${n.title}`);
+                      nav("/console");
+                    }}
+                  >
+                    Act
+                  </button>
+                </div>
               </div>
             ))}
           </div>
         )}
       </div>
+      <Modal
+        open={Boolean(analysis)}
+        title={analysis ? `${analysis.app} · ${analysis.title}` : "Notification Analysis"}
+        subtitle={
+          analysis
+            ? `Importance: ${analysis.importance.toUpperCase()} (${analysis.score}/100) — ${analysis.reason}`
+            : ""
+        }
+        onClose={() => setAnalysis(null)}
+        maxWidth={580}
+        footer={
+          analysis && (
+            <>
+              <button type="button" className="ghost" onClick={() => setAnalysis(null)}>
+                Close
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={!analysisReply.trim()}
+                onClick={() => void handleApproveAnalysisSend()}
+              >
+                Approve &amp; Send Reply
+              </button>
+            </>
+          )
+        }
+      >
+        {analysis && (
+          <div className="col" style={{ gap: "12px" }}>
+            <div style={{ padding: "10px 12px", borderRadius: 10, background: "var(--bg2)", border: "1px solid var(--line-solid)" }}>
+              <strong style={{ fontSize: "0.85rem" }}>Deep Summary</strong>
+              <p className="small" style={{ margin: "4px 0 0" }}>{analysis.summary}</p>
+            </div>
+            <label className="field">
+              Recommended Reply (Editable before approval)
+              <textarea
+                rows={3}
+                value={analysisReply}
+                onChange={(e) => setAnalysisReply(e.target.value)}
+              />
+            </label>
+          </div>
+        )}
+      </Modal>
     </section>
   );
 }
