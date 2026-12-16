@@ -59,8 +59,17 @@ export function Layout() {
     <div className="shell">
       <aside className="sidebar">
         <div className="brand">
-          <span className="brand-mark" />
-          <span className="brand-text">{BRAND.appName}</span>
+          <img
+            src="/ultron-icon.svg"
+            alt="ULTRON"
+            className="brand-emblem"
+            width={28}
+            height={28}
+          />
+          <div className="brand-wordmark">
+            <span className="brand-text">{BRAND.appName}</span>
+            <span className="brand-tag">OS CORE</span>
+          </div>
         </div>
         <nav>
           {NAV.filter((n) => !n.admin || user?.role === "admin").map((n) => (

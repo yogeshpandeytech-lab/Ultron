@@ -174,8 +174,11 @@ class QueryLLMService:
         """
         history_items = []
         for act in (action_history or [])[-5:]:
+            effect_tag = ""
+            if "effect_observed" in act:
+                effect_tag = f" [effect_observed={act.get('effect_observed')}]"
             history_items.append(
-                f"- Action: {act.get('action_type')} on '{act.get('target_label')}' at ({act.get('x_norm')}, {act.get('y_norm')})"
+                f"- Action: {act.get('action_type')} on '{act.get('target_label')}' at ({act.get('x_norm')}, {act.get('y_norm')}){effect_tag}"
             )
         history_summary = "\n".join(history_items) if history_items else "None yet (initial step)."
 
@@ -191,9 +194,10 @@ Rules for this list:
 - If the target is NOT in the list (web page content, canvas, images), set "target_id" to null and give x_norm/y_norm from the screenshot.
 """
 
-        grounding_prompt = f"""You are the NEXUS Visual GUI Grounding Matrix (an autonomous computer-use vision agent).
-You have a real-time screenshot of the operator's computer desktop.
-Your task is to visually inspect the screen and determine the single next physical mouse or keyboard action to advance toward the user's goal.
+        grounding_prompt = f"""You are the ULTRON Visual GUI Grounding Matrix (an autonomous OS & computer-use agent).
+You have a real-time screenshot of the operator's Windows desktop.
+Your task is to inspect the active window, verify whether previous actions worked (`effect_observed`), and decide the single best next action (clicking a target UI element, typing, or using a reliable shortcut like Ctrl+E in Teams / Ctrl+L in Chrome).
+Always write a crisp, accurate live status update in "thought" so the operator knows exactly what step you are performing and why.
 
 GOAL CONTEXT:
 - Overall Goal: {user_goal}

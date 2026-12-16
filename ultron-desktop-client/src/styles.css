@@ -61,8 +61,12 @@ button.danger-btn:hover { border-color: var(--bad); color: var(--bad); }
 
 .shell { display: grid; grid-template-columns: 220px 1fr; height: 100%; }
 .sidebar { background: var(--bg2); border-right: 1px solid var(--line-solid); display: flex; flex-direction: column; padding: 16px 12px; }
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .25em; margin: 4px 8px 22px; }
-.brand-mark { width: 22px; height: 22px; border-radius: 50%; background: var(--grad); box-shadow: 0 0 16px var(--accent); }
+.brand { display: flex; align-items: center; gap: 10px; margin: 4px 6px 20px; padding: 6px 8px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line-solid); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08); }
+.brand-emblem { width: 28px; height: 28px; flex: none; border-radius: 7px; display: block; object-fit: contain; }
+.brand-wordmark { display: flex; flex-direction: column; line-height: 1.1; min-width: 0; }
+.brand-text { font-weight: 800; font-size: 14px; letter-spacing: .22em; color: var(--text); }
+.brand-tag { font-size: 9.5px; font-weight: 700; letter-spacing: .18em; color: var(--accent); margin-top: 2px; }
+:root[data-theme="light"] .brand { background: #ffffff; border-color: #cbd5e1; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06); }
 .sidebar nav { display: flex; flex-direction: column; gap: 2px; flex: 1; }
 .sidebar nav a { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-radius: 10px; color: var(--muted); text-decoration: none; }
 .sidebar nav a:hover { background: var(--panel2); color: var(--text); }

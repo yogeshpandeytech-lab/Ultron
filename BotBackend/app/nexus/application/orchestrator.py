@@ -2734,6 +2734,11 @@ class NexusOrchestrator:
             system_prompt = (
                 f"{catalog_prompt}"
                 f"{bg_directive}\n\n"
+                "EXECUTION & LIVE TASK UPDATION RULES:\n"
+                "- Write a clear, concise 1-sentence status in 'thought' (visible live to the user: what just happened + why you chose this next step).\n"
+                "- Carry extracted outputs between steps using '{last_output}' inside tool parameters (e.g. email body, typed text).\n"
+                "- Never repeat an identical action+parameters that just failed or stalled; pivot strategy immediately (e.g. browser.open_url/web.fetch, Ctrl+E in Teams, or UIA/Background).\n"
+                "- Only set 'done': true after the goal is verified, with an honest 'final_answer' summarizing exact results (or exact blocker if stopped).\n\n"
                 "Respond ONLY with valid JSON for the next ReAct step:\n"
                 '{"thought": "...", "strategy": "cli|code_agent|mcp|win32_uia|vision_gui|web|background", '
                 '"action": "<tool_name>", "parameters": {...}, "done": false, "final_answer": ""}'
