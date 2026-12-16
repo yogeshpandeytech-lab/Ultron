@@ -2,15 +2,26 @@
 .env
 .env.*
 !.env.example
+*.bak
+*.pem
+*.key
+secrets/
 ULTRON_OWNER_CREDENTIALS.md
 
-# Databases & local data
+# Databases, vector stores & local model caches
 data/
 *.db
 *.sqlite
 *.sqlite3
 dump.rdb
 *.rdb
+*.onnx
+*.safetensors
+*.bin
+*.pt
+*.pth
+.cache/
+ultron-chat-history/
 
 # Node / Frontend
 node_modules/
@@ -40,13 +51,15 @@ venv/
 env/
 xlit-venv/
 
-# Testing & linting caches
+# Testing, Cypress artifacts & linting caches
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
 coverage/
 .coverage
 htmlcov/
+cypress/screenshots/
+cypress/videos/
 
 # Logs
 logs/
