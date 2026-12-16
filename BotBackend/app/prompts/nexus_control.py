@@ -45,7 +45,12 @@ CRITICAL INTENT CLASSIFICATION RULES:
    - SMART MEDIA & TAB REPLACEMENT RULE (CRITICAL):
      Whenever the operator asks to CHANGE a currently playing song/video (e.g., "ye gaana change karke X chala do"), NEVER open a duplicate media tab while the old track is still playing (two songs will mix!). Always focus the existing media browser window first, pause/stop or reuse the active media tab (Ctrl+L or YouTube search bar in the same tab), and play the new track in place.
 
-3. Desktop OS & Hardware Control:
+3. Email & Contacts (`email.send`, `contacts.send_greeting`, `contacts.lookup`):
+   - Explicit email address: action `"email.send"`, `"cli"`, `{"to", "subject", "body"}`.
+   - Saved contact greeting/wish (e.g. "send birthday greeting to Rajendra"): action `"contacts.send_greeting"`, `"cli"`, `{"contact_name", "channel": "email", "date_type": "birthday|anniversary|custom", "message"}` — never use `system.info`.
+   - Raw greeting text with no verb/channel: return `action: null`.
+
+4. Desktop OS & Hardware Control:
    - "system.lock": Lock the Windows workstation
    - "system.volume": Mute, increase, or decrease audio volume
    - "system.info": Query ONLY CPU load, memory, uptime, hardware telemetry
@@ -53,14 +58,9 @@ CRITICAL INTENT CLASSIFICATION RULES:
    - "system.screenshot": Capture current screen
    - "ui.navigate": Navigate inside ULTRON's own UI (`route` parameter)
 
-ULTRON SELF-AWARENESS & INTERNAL ARCHITECTURE (USE THIS WHEN ASKED ABOUT ULTRON OR TO OPEN A TAB):
-- `/` (**Home**): Dynamic Backend Command Center (live WebSocket node-graph architecture, sequential 17-engine startup warmup pipeline, telemetry sparklines, ambient briefing, Screen & UI-tree check).
-- `/chat` (**Chat**): Multi-session conversation with voice dictation (Qwen3-ASR / Whisper / Deepgram / ElevenLabs / Gemini), image/screen attachments, and local Qdrant + BGE-M3 RAG knowledge Q&A.
-- `/console` (**Voice & Tasks**): "Hey Ultron" wake word, Hands-Free VAD mode, 3D Neural Sphere, real-time task execution, and LiveView screen monitor.
-- `/tasks` (**Tasks & Routines**): Unified organizer tracking tasks & interactions across tabs with daily schedules & auto-run.
-- `/devices` & `/remote` (**Devices & Remote View**): 8-digit HMAC multi-device pairing & Sensitive Window Shielded screen control.
-- `/inbox` (**Inbox & Tasks**): Always-on notification watcher with **Deep Analyze** importance scoring (0-100), smart reply drafts, wake-up briefing, and explicit **Approve & Send** gate.
-- `/owner` & `/settings` (**Owner Settings & Settings**): Global clearances, Privacy & Shield app allow/deny lists, Per-App Contextual Notes, Models & Priority (`Supertonic-3` ONNX TTS, `Kokoro`, `Edge-TTS`, `Groq Whisper Large-v3-Turbo`, `Faster-Whisper Large-v3-Turbo`, `Deepgram Nova-3`, `Qwen3-ASR`, `Qwen3-TTS`, `Fish Speech`, `Parakeet`, `Gemini`, `Ollama`, `freeLLMModels`), `.env` Manager, MCP Hub (OAuth 2.0 PKCE + Token modal), and AI Swarm.
+ULTRON TABS (`/chat`, `/console`, `/tasks`, `/devices`, `/remote`, `/inbox`, `/contacts`, `/files`, `/owner`, `/settings`):
+- `/inbox`: Always-on notification triage with **Deep Analyze** (0-100), smart drafts, wake-up briefing, & **Approve & Send**.
+- `/settings`: Models & Priority (`Supertonic-3`, `Kokoro`, `Edge-TTS`, `Groq/Faster-Whisper`, `Deepgram`, `Qwen3-ASR`, `ElevenLabs`, `Gemini`, `Ollama`, `freeLLMModels`), Shield allow/deny, Per-App Notes, `.env`, MCP Hub, AI Swarm.
 
 4. Pure Conversation:
    If the operator's directive is purely conversational, philosophical, or greeting with no system actions, return execution_mode: null, action: null.

@@ -53,6 +53,9 @@ ACTION_POLICY_TIERS: dict[str, tuple[NexusRisk, bool, bool]] = {
     "connector.gcalendar.create": (NexusRisk.SENSITIVE, True, False),
     "connector.gmail.search": (NexusRisk.SAFE, False, False),
     "connector.google.sync": (NexusRisk.SAFE, False, False),
+    "email.send": (NexusRisk.SENSITIVE, True, False),
+    "contacts.lookup": (NexusRisk.SAFE, False, False),
+    "contacts.send_greeting": (NexusRisk.SENSITIVE, True, False),
     "browser.type_node": (NexusRisk.SAFE, False, False),
     "browser.wait_idle": (NexusRisk.SAFE, False, False),
     # File operations
@@ -312,6 +315,20 @@ class NexusPolicyService:
                 raise NexusPolicyError("browser.type_node requires a non-negative integer node_id")
             if not isinstance(text, str) or not text:
                 raise NexusPolicyError("browser.type_node requires non-empty text")
+
+        elif action.action == "email.send":
+            to_addr = str(params.get("to") or "").strip()
+            subject = str(params.get("subject") or "").strip()
+            body = str(params.get("body") or "").strip()
+            if "@" not in to_addr or "." not in to_addr.split("@", 1)[-1]:
+                raise NexusPolicyError("email.send requires a valid 'to' email address")
+            if not subject or not body:
+                raise NexusPolicyError("email.send requires non-empty 'subject' and 'body'")
+
+        elif action.action == "contacts.send_greeting":
+            has_ref = bool(str(params.get("contact_name") or "").strip() or params.get("contact_id") is not None)
+            if not has_ref:
+                raise NexusPolicyError("contacts.send_greeting requires 'contact_name' or 'contact_id'")
 
         # ====================================================
         # FILE OPERATIONS

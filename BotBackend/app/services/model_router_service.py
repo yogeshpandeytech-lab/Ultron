@@ -864,8 +864,9 @@ class ModelRouterService:
         groq_chat_models = sorted({
             getattr(self.settings_obj, "GROQ_MODEL", "openai/gpt-oss-120b"),
             *(getattr(self.settings_obj, "MODEL_FALLBACK_CHAIN", []) or []),
-            "llama-3.3-70b-versatile",
-            "llama-3.1-8b-instant",
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
+            "qwen/qwen3.8-27b",
             *live_groq_chat,
         })
         groq_stt_models = sorted({

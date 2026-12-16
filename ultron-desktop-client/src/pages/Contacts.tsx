@@ -16,6 +16,7 @@ import { useToast } from "../components/Toast";
 import { Icon } from "../components/Icon";
 import { StatusPill } from "../components/StatusPill";
 import { VaultUnlockModal } from "../components/VaultUnlockModal";
+import { GreetingModal, fromUpcomingDate, type GreetingTarget } from "../components/GreetingModal";
 
 const RELATIONSHIP_OPTIONS = [
   "Family",
@@ -43,6 +44,7 @@ export function Contacts() {
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editingContact, setEditingContact] = useState<ContactItem | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
+  const [greetingTarget, setGreetingTarget] = useState<GreetingTarget | null>(null);
 
   // Form state
   const [formName, setFormName] = useState("");
@@ -370,6 +372,26 @@ export function Contacts() {
                   </div>
 
                   <div className="row end gap" style={{ borderTop: "1px solid var(--line)", paddingTop: 8 }}>
+                    {(c.primary_email || c.phone) && (
+                      <button
+                        className="ghost mini"
+                        onClick={() =>
+                          setGreetingTarget({
+                            contact_id: c.id,
+                            contact_name: c.name,
+                            relationship: c.relationship,
+                            primary_email: c.primary_email,
+                            phone: c.phone,
+                            has_email: Boolean(c.primary_email),
+                            has_phone: Boolean(c.phone),
+                            date_type: c.dates?.[0]?.date_type || "birthday",
+                          })
+                        }
+                        title="Send greeting via Email or WhatsApp"
+                      >
+                        💌 Greet
+                      </button>
+                    )}
                     <button className="ghost mini" onClick={() => openEditModal(c)}>
                       Edit
                     </button>
@@ -432,10 +454,20 @@ export function Contacts() {
                       </td>
                       <td>{u.event_date}</td>
                       <td>
-                        <StatusPill
-                          label={u.days_until === 0 ? "Today!" : u.days_until === 1 ? "Tomorrow" : `In ${u.days_until} days`}
-                          tone={u.days_until <= 2 ? "warn" : "ok"}
-                        />
+                        <div className="row" style={{ gap: 6 }}>
+                          <button
+                            type="button"
+                            className="ghost mini"
+                            onClick={() => setGreetingTarget(fromUpcomingDate(u))}
+                            title="Send verified greeting"
+                          >
+                            💌
+                          </button>
+                          <StatusPill
+                            label={u.days_until === 0 ? "Today!" : u.days_until === 1 ? "Tomorrow" : `In ${u.days_until} days`}
+                            tone={u.days_until <= 2 ? "warn" : "ok"}
+                          />
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -651,6 +683,7 @@ export function Contacts() {
           await loadData();
         }}
       />
+      <GreetingModal target={greetingTarget} onClose={() => setGreetingTarget(null)} />
     </section>
   );
 }

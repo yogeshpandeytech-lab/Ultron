@@ -1,0 +1,304 @@
+"""Regression tests for real contact greeting delivery, email.send tool, and zero fake telemetry completions."""
+
+from __future__ import annotations
+
+import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from app.api.deps import get_db
+from app.core.security import create_access_token
+from app.main import app
+from app.nexus.application.orchestrator import NexusOrchestrator
+from app.nexus.application.policy import NexusPolicyError, NexusPolicyService
+from app.nexus.application.registry import build_default_registry
+from app.nexus.domain.actions import NexusAction
+from app.nexus.infrastructure.workflow_memory_store import WorkflowMemoryStore
+from app.services.contact_greeting_service import (
+    build_greeting_content,
+    mask_email,
+    mask_phone,
+    send_direct_email,
+    send_greeting_for_contact,
+)
+
+
+def _fake_repo() -> MagicMock:
+    repo = MagicMock()
+    repo.save_plan = AsyncMock()
+    repo.get_plan = AsyncMock(return_value=None)
+    repo.save_command = AsyncMock()
+    repo.update_command = AsyncMock()
+    repo.create_confirmation = AsyncMock()
+    return repo
+
+
+def _fake_transport() -> MagicMock:
+    transport = MagicMock()
+    transport.send_to_user = AsyncMock()
+    return transport
+
+
+def test_registry_and_policy_include_email_and_contacts_tools() -> None:
+    registry = build_default_registry()
+    policy = NexusPolicyService(registry)
+
+    assert registry.exists("email.send")
+    assert registry.exists("contacts.lookup")
+    assert registry.exists("contacts.send_greeting")
+
+    # External email/greeting requires confirmation by default
+    act_email = policy.validate(
+        NexusAction(
+            action="email.send",
+            parameters={"to": "friend@example.com", "subject": "Hi", "body": "Hello there"},
+        )
+    )
+    assert act_email.requires_confirmation is True
+
+    act_greet = policy.validate(
+        NexusAction(
+            action="contacts.send_greeting",
+            parameters={"contact_name": "Rajendra", "channel": "email", "message": "Happy Birthday!"},
+        )
+    )
+    assert act_greet.requires_confirmation is True
+
+    with pytest.raises(NexusPolicyError):
+        policy.validate(NexusAction(action="email.send", parameters={"to": "bad-email", "subject": "x", "body": "y"}))
+
+    with pytest.raises(NexusPolicyError):
+        policy.validate(NexusAction(action="contacts.send_greeting", parameters={"channel": "email"}))
+
+
+@pytest.mark.asyncio
+async def test_greeting_never_fakes_telemetry_completion_and_completes_on_email_clarification(tmp_path, caplog) -> None:
+    registry = build_default_registry()
+    policy = NexusPolicyService(registry)
+    mock_planner = MagicMock()
+    mock_planner.plan = AsyncMock(return_value=None)
+    repo = _fake_repo()
+    transport = _fake_transport()
+    mem = WorkflowMemoryStore(storage_path=tmp_path / "wf.json")
+
+    orch = NexusOrchestrator(
+        planner=mock_planner,
+        policy=policy,
+        repository=repo,
+        transport=transport,
+        workflow_memory=mem,
+    )
+
+    sample_contact = {
+        "id": 10,
+        "name": "Rajendra",
+        "relationship": "Friend",
+        "primary_email": "raxion.secret.canary@example.com",
+        "phone": "9760306051",
+        "has_email": True,
+        "has_phone": True,
+        "email_masked": mask_email("raxion.secret.canary@example.com"),
+        "phone_masked": mask_phone("9760306051"),
+        "dates": [{"date_type": "birthday", "date_value": "2007-12-18", "label": None}],
+    }
+
+    with patch("app.services.contact_greeting_service.find_owner_contacts", AsyncMock(return_value=[sample_contact])):
+        with caplog.at_level(logging.INFO):
+            res = await orch.plan_and_execute_task(
+                user_id="2",
+                query="Happy birthday Rajendra! Wishing you a wonderful day filled with joy.",
+            )
+
+    # CRITICAL FIX: Must ask for clarification cleanly, NEVER run system.info telemetry & say "Completed: Kaam over!"
+    assert res["type"] == "nexus.task.clarification"
+    assert "Nothing has been sent yet" in res["question"]
+    action_ids = [a["id"] for a in res["suggested_actions"]]
+    assert "send_greeting_email" in action_ids
+    assert "send_greeting_whatsapp" in action_ids
+    assert "cancel" in action_ids
+    # Raw PII must never be placed in suggested actions / Redis plan
+    assert "raxion.secret.canary@example.com" not in str(res)
+    assert "9760306051" not in str(res)
+    saved_plan_dict = repo.save_plan.call_args.args[1]
+    assert "raxion.secret.canary@example.com" not in str(saved_plan_dict)
+
+    # Now operator confirms sending via Email in clarification reply -> sends real email via EmailService
+    mock_email_svc = MagicMock()
+    mock_email_svc.send = AsyncMock()
+    fake_session = MagicMock()
+    fake_session.add = MagicMock()
+    fake_session.commit = AsyncMock()
+
+    async def _fake_exec_greeting(**kwargs):
+        return await send_greeting_for_contact(
+            user_id=kwargs["user_id"],
+            contact_id=kwargs.get("contact_id"),
+            contact_name=kwargs.get("contact_name"),
+            channel=kwargs.get("channel", "email"),
+            date_type=kwargs.get("date_type", "birthday"),
+            message=kwargs.get("message"),
+            subject=kwargs.get("subject"),
+            session=fake_session,
+            email_service=mock_email_svc,
+        )
+
+    registry.register_handler("contacts.send_greeting", _fake_exec_greeting)
+
+    with patch("app.services.contact_greeting_service.find_owner_contacts", AsyncMock(return_value=[sample_contact])):
+        with caplog.at_level(logging.INFO):
+            completed = await orch.provide_task_clarification(
+                user_id="2",
+                plan_id=res["plan_id"],
+                clarification_answers={"action": "send_greeting_email"},
+            )
+
+    assert completed["type"] == "nexus.task.completed"
+    mock_email_svc.send.assert_awaited_once()
+    send_kw = mock_email_svc.send.call_args.kwargs
+    assert send_kw["to"] == "raxion.secret.canary@example.com"
+    assert "Happy Birthday, Rajendra!" == send_kw["subject"]
+    assert "Happy birthday Rajendra!" in send_kw["body"]
+    # Zero PII in logs during email greeting dispatch
+    assert "raxion.secret.canary@example.com" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_unclear_non_telemetry_prompt_asks_clarification_while_telemetry_runs_system_info(tmp_path) -> None:
+    registry = build_default_registry()
+    policy = NexusPolicyService(registry)
+    mock_planner = MagicMock()
+    mock_planner.plan = AsyncMock(return_value=None)
+    mem = WorkflowMemoryStore(storage_path=tmp_path / "wf.json")
+
+    orch = NexusOrchestrator(
+        planner=mock_planner,
+        policy=policy,
+        repository=_fake_repo(),
+        transport=_fake_transport(),
+        workflow_memory=mem,
+    )
+
+    with patch("app.services.contact_greeting_service.find_owner_contacts", AsyncMock(return_value=[])):
+        unclear = await orch.plan_and_execute_task(
+            user_id="2",
+            query="Random statement without a command",
+        )
+    assert unclear["type"] == "nexus.task.clarification"
+    assert "nothing was sent or executed" in unclear["question"]
+
+    telemetry = await orch.plan_and_execute_task(
+        user_id="2",
+        query="check current CPU and memory usage telemetry",
+    )
+    assert telemetry["type"] == "nexus.task.completed"
+    assert telemetry["plan"]["segments"][0]["action"]["action"] == "system.info"
+
+
+@pytest.mark.asyncio
+async def test_failed_email_tool_reports_failed_never_completed(tmp_path) -> None:
+    registry = build_default_registry()
+    registry.register_handler(
+        "email.send",
+        AsyncMock(return_value={"ok": False, "sent": False, "error": "SMTP auth failed"}),
+    )
+    policy = NexusPolicyService(registry)
+    mock_planner = MagicMock()
+    mock_planner.plan = AsyncMock(
+        return_value=NexusAction(
+            action="email.send",
+            parameters={"to": "user@example.com", "subject": "Hi", "body": "Body"},
+            execution_mode="cli",
+        )
+    )
+    mem = WorkflowMemoryStore(storage_path=tmp_path / "wf.json")
+    orch = NexusOrchestrator(
+        planner=mock_planner,
+        policy=policy,
+        repository=_fake_repo(),
+        transport=_fake_transport(),
+        workflow_memory=mem,
+    )
+
+    wait_res = await orch.plan_and_execute_task(user_id="2", query="send email to user@example.com")
+    assert wait_res["type"] == "nexus.task.waiting_confirmation"
+
+    res = await orch.confirm_task_segment(
+        user_id="2",
+        plan_id=wait_res["plan_id"],
+        segment_id=wait_res["segment_id"],
+        approved=True,
+    )
+    assert res["type"] == "nexus.task.failed"
+    assert "SMTP auth failed" in res["error"]
+
+
+@pytest.mark.asyncio
+async def test_contacts_send_greeting_api_endpoint_email_whatsapp_and_errors() -> None:
+    owner_token = create_access_token(user_id=2, email="owner@local.dev", role="admin")
+    headers = {
+        "Authorization": f"Bearer {owner_token}",
+        "Origin": "http://localhost:1420",
+        "Host": "localhost:8000",
+    }
+
+    fake_db = MagicMock()
+
+    async def _override_db():
+        yield fake_db
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://localhost:8000") as client:
+            with patch(
+                "app.services.contact_greeting_service.send_greeting_for_contact",
+                AsyncMock(
+                    return_value={
+                        "ok": True,
+                        "sent": True,
+                        "channel": "email",
+                        "provider": "smtp",
+                        "contact_id": 10,
+                        "to_masked": "ra***@gmail.com",
+                        "subject": "Happy Birthday, Rajendra!",
+                        "summary": "Birthday/greeting email actually sent to Rajendra (ra***@gmail.com) via smtp.",
+                    }
+                ),
+            ):
+                r_ok = await client.post(
+                    "/api/v1/contacts/10/send-greeting",
+                    headers=headers,
+                    json={"channel": "email", "date_type": "birthday", "message": "Happy Birthday Rajendra!"},
+                )
+            assert r_ok.status_code == 200
+            body = r_ok.json()
+            assert body["sent"] is True
+            assert body["channel"] == "email"
+            assert body["to_masked"] == "ra***@gmail.com"
+
+            # Negative: missing contact email returns 400
+            with patch(
+                "app.services.contact_greeting_service.send_greeting_for_contact",
+                AsyncMock(return_value={"ok": False, "sent": False, "error": "No email saved"}),
+            ):
+                r_bad = await client.post(
+                    "/api/v1/contacts/10/send-greeting",
+                    headers=headers,
+                    json={"channel": "email", "date_type": "birthday"},
+                )
+            assert r_bad.status_code == 400
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_send_direct_email_validation_and_helpers() -> None:
+    bad = await send_direct_email(to_email="invalid", subject="Hi", body="Test")
+    assert bad["ok"] is False and bad["sent"] is False
+
+    subj, body = build_greeting_content("Rajendra", date_type="birthday")
+    assert subj == "Happy Birthday, Rajendra!"
+    assert "Happy birthday Rajendra!" in body

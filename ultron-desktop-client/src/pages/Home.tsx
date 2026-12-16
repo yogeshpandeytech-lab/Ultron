@@ -13,6 +13,7 @@ import { useToast } from "../components/Toast";
 import { Icon } from "../components/Icon";
 import { UltronAvatar } from "../components/UltronAvatar";
 import { CommandCenterArchitecture } from "../components/CommandCenterArchitecture";
+import { GreetingModal, fromUpcomingDate, type GreetingTarget } from "../components/GreetingModal";
 import { BRAND } from "../lib/brand";
 import { tauriInvoke } from "../lib/tauri";
 
@@ -97,6 +98,7 @@ export function Home() {
   const [warmupState, setWarmupState] = useState<EngineWarmupSnapshot | null>(n.engineWarmup);
   const [rewarmBusy, setRewarmBusy] = useState(false);
   const [engineFilter, setEngineFilter] = useState<string>("all");
+  const [greetingTarget, setGreetingTarget] = useState<GreetingTarget | null>(null);
 
   const check = useCallback(async () => {
     try {
@@ -207,11 +209,7 @@ export function Home() {
   };
 
   const handleSendGreeting = (event: UpcomingDateItem) => {
-    const greeting = event.date_type === "birthday"
-      ? `Happy birthday ${event.contact_name}! Wishing you a wonderful day filled with joy, laughter, and all your favorite things.`
-      : `Happy anniversary ${event.contact_name}! May your journey together continue to be filled with love, adventure, and beautiful memories.`;
-    n.runTask(greeting);
-    toast.push("info", `Sent greeting to ${event.contact_name}`);
+    setGreetingTarget(fromUpcomingDate(event));
   };
 
   const handleSaveMacro = async () => {
@@ -720,6 +718,8 @@ export function Home() {
           </>
         )}
       </div>
+
+      <GreetingModal target={greetingTarget} onClose={() => setGreetingTarget(null)} />
     </section>
   );
 }

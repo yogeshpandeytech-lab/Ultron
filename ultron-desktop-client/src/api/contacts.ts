@@ -30,11 +30,36 @@ export interface UpcomingDateItem {
   contact_id: number;
   contact_name: string;
   relationship?: string | null;
+  primary_email?: string | null;
+  phone?: string | null;
+  has_email?: boolean;
+  has_phone?: boolean;
   date_type: string;
   date_value: string;
   event_date: string;
   label?: string | null;
   days_until: number;
+}
+
+export interface SendGreetingPayload {
+  channel: "email" | "whatsapp" | "teams";
+  date_type: string;
+  subject?: string;
+  message?: string;
+}
+
+export interface SendGreetingResponse {
+  ok: boolean;
+  sent: boolean;
+  channel: string;
+  provider?: string | null;
+  contact_id: number;
+  to_masked?: string | null;
+  subject?: string | null;
+  requires_desktop_automation: boolean;
+  recommended_task?: string | null;
+  summary?: string | null;
+  error?: string | null;
 }
 
 export interface ContactCreatePayload {
@@ -115,6 +140,14 @@ export async function addContactDate(
 
 export async function deleteContactDate(contactId: number, dateId: number): Promise<{ success: boolean }> {
   const res = await api.delete<{ success: boolean }>(`/contacts/${contactId}/dates/${dateId}`);
+  return res.data;
+}
+
+export async function sendContactGreeting(
+  contactId: number,
+  payload: SendGreetingPayload
+): Promise<SendGreetingResponse> {
+  const res = await api.post<SendGreetingResponse>(`/contacts/${contactId}/send-greeting`, payload);
   return res.data;
 }
 

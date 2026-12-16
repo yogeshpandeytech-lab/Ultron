@@ -154,7 +154,7 @@ class NexusPlanner:
             schema = meta.get("parameters_schema") or {}
             props = list((schema.get("properties") or {}).keys())
             args_sig = ", ".join(props[:5])
-            desc = " ".join(str(meta.get("description") or "").split())[:100]
+            desc = " ".join(str(meta.get("description") or "").split())[:75]
             compact_lines.append(f"- {name}({args_sig}): {desc}")
 
         action_catalog = "\n".join(compact_lines)

@@ -104,11 +104,36 @@ class UpcomingDateResponse(BaseModel):
     contact_id: int
     contact_name: str
     relationship: Optional[str] = None
+    primary_email: Optional[str] = None
+    phone: Optional[str] = None
+    has_email: bool = False
+    has_phone: bool = False
     date_type: str
     date_value: date
     event_date: date
     label: Optional[str] = None
     days_until: int
+
+
+class SendGreetingRequest(BaseModel):
+    channel: Literal["email", "whatsapp", "teams"] = "email"
+    date_type: DateType = "birthday"
+    subject: Optional[str] = Field(None, max_length=200)
+    message: Optional[str] = Field(None, max_length=4000)
+
+
+class SendGreetingResponse(BaseModel):
+    ok: bool
+    sent: bool
+    channel: str
+    provider: Optional[str] = None
+    contact_id: int
+    to_masked: Optional[str] = None
+    subject: Optional[str] = None
+    requires_desktop_automation: bool = False
+    recommended_task: Optional[str] = None
+    summary: Optional[str] = None
+    error: Optional[str] = None
 
 
 # ============================================================
@@ -212,7 +237,7 @@ async def get_upcoming_dates(
     today = date.today()
 
     stmt = (
-        select(ContactDate, Contact.name, Contact.relationship)
+        select(ContactDate, Contact.name, Contact.relationship, Contact.primary_email, Contact.phone)
         .join(Contact, ContactDate.contact_id == Contact.id)
         .where(Contact.user_id == user_id)
         .where(ContactDate.date_type.in_(["birthday", "anniversary"]))
@@ -223,7 +248,7 @@ async def get_upcoming_dates(
     logger.info("Checking upcoming dates user_id=%d candidate_dates=%d days_ahead=%d", user_id, len(rows), days)
 
     upcoming: list[tuple[int, UpcomingDateResponse]] = []
-    for cd, c_name, c_rel in rows:
+    for cd, c_name, c_rel, c_email, c_phone in rows:
         target_year = today.year
         candidate = _get_annual_event_date(cd.date_value, target_year)
         if candidate < today:
@@ -231,10 +256,16 @@ async def get_upcoming_dates(
 
         delta = (candidate - today).days
         if 0 <= delta <= days:
+            clean_email = (c_email or "").strip() or None
+            clean_phone = (c_phone or "").strip() or None
             item = UpcomingDateResponse(
                 contact_id=cd.contact_id,
                 contact_name=c_name,
                 relationship=c_rel,
+                primary_email=clean_email,
+                phone=clean_phone,
+                has_email=bool(clean_email),
+                has_phone=bool(clean_phone),
                 date_type=cd.date_type,
                 date_value=cd.date_value,
                 event_date=candidate,
@@ -250,6 +281,42 @@ async def get_upcoming_dates(
     await _audit(db, "READ", "contacts_upcoming", "upcoming")
     await db.commit()
     return res
+
+
+@router.post("/{contact_id}/send-greeting", response_model=SendGreetingResponse)
+async def send_contact_greeting(
+    contact_id: int,
+    payload: SendGreetingRequest,
+    db: DbDep,
+    current_user: dict = Depends(require_role("admin")),
+):
+    """Send a verified greeting to a saved contact via configured Email/SMTP or prepare desktop delivery."""
+    from app.services.contact_greeting_service import send_greeting_for_contact
+
+    user_id = int(current_user.get("user_id") or current_user.get("sub") or 1)
+    try:
+        res = await send_greeting_for_contact(
+            user_id=user_id,
+            contact_id=contact_id,
+            channel=payload.channel,
+            date_type=payload.date_type,
+            message=payload.message,
+            subject=payload.subject,
+            session=db,
+        )
+    except Exception as exc:
+        logger.warning("Greeting delivery error contact_id=%d err=%s", contact_id, type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc) or "Email delivery failed",
+        ) from exc
+
+    if not res.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(res.get("error") or "Unable to send greeting"),
+        )
+    return SendGreetingResponse(**res)
 
 
 @router.get("/{contact_id}", response_model=ContactResponse)

@@ -1101,4 +1101,117 @@ def build_default_registry() -> NexusCommandRegistry:
         fallback_to=["system.screenshot"],
     )
 
+    async def _exec_email_send(to: str, subject: str, body: str, **kwargs: Any) -> dict[str, Any]:
+        from app.services.contact_greeting_service import send_direct_email
+
+        return await send_direct_email(to_email=to, subject=subject, body=body)
+
+    async def _exec_contacts_lookup(query: str = "", user_id: str | int = "", **kwargs: Any) -> dict[str, Any]:
+        from app.services.contact_greeting_service import find_owner_contacts
+
+        matches = await find_owner_contacts(user_id=user_id, query=query)
+        safe_items = [
+            {
+                "id": m["id"],
+                "name": m["name"],
+                "relationship": m["relationship"],
+                "has_email": m["has_email"],
+                "has_phone": m["has_phone"],
+                "email_masked": m["email_masked"],
+                "phone_masked": m["phone_masked"],
+                "dates": m["dates"],
+            }
+            for m in matches[:10]
+        ]
+        return {"ok": True, "count": len(safe_items), "contacts": safe_items}
+
+    async def _exec_contacts_send_greeting(
+        contact_name: str = "",
+        contact_id: int | None = None,
+        channel: str = "email",
+        date_type: str = "birthday",
+        message: str = "",
+        subject: str = "",
+        user_id: str | int = "",
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        from app.services.contact_greeting_service import send_greeting_for_contact
+
+        return await send_greeting_for_contact(
+            user_id=user_id,
+            contact_id=contact_id,
+            contact_name=contact_name,
+            channel=channel,
+            date_type=date_type,
+            message=message or None,
+            subject=subject or None,
+        )
+
+    registry.register(
+        "email.send",
+        description="Send an actual email via ULTRON's configured SMTP/Gmail provider (requires valid to, subject, body).",
+        risk=NexusRisk.SENSITIVE,
+        requires_confirmation=True,
+        requires_screenshot=False,
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "to": {"type": "string", "description": "Recipient email address"},
+                "subject": {"type": "string", "description": "Email subject"},
+                "body": {"type": "string", "description": "Plain-text email body"},
+            },
+            "required": ["to", "subject", "body"],
+        },
+        handler=_exec_email_send,
+        when_to_use="Sending an actual email when the recipient address, subject, and body are known",
+        speed="fast",
+        reliability="high",
+        fallback_to=["browser.open_url"],
+    )
+
+    registry.register(
+        "contacts.lookup",
+        description="Look up owner's saved contacts locally (masked email/phone + birthday/anniversary dates, zero cloud PII exposure).",
+        risk=NexusRisk.SAFE,
+        requires_confirmation=False,
+        requires_screenshot=False,
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Contact name or search term"},
+            },
+            "required": [],
+        },
+        handler=_exec_contacts_lookup,
+        when_to_use="Finding a saved contact's available delivery channels (email/phone) or upcoming dates",
+        speed="fast",
+        reliability="high",
+        fallback_to=[],
+    )
+
+    registry.register(
+        "contacts.send_greeting",
+        description="Send a birthday, anniversary, or personal greeting to a saved contact locally via email (SMTP) or prepare WhatsApp/Teams message.",
+        risk=NexusRisk.SENSITIVE,
+        requires_confirmation=True,
+        requires_screenshot=False,
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "contact_name": {"type": "string", "description": "Saved contact name (e.g. Rajendra)"},
+                "contact_id": {"type": "integer", "description": "Optional saved contact ID"},
+                "channel": {"type": "string", "enum": ["email", "whatsapp", "teams", "auto"], "default": "email"},
+                "date_type": {"type": "string", "enum": ["birthday", "anniversary", "custom"], "default": "birthday"},
+                "message": {"type": "string", "description": "Greeting text to send"},
+                "subject": {"type": "string", "description": "Optional email subject"},
+            },
+            "required": ["contact_name"],
+        },
+        handler=_exec_contacts_send_greeting,
+        when_to_use="Sending a birthday/anniversary wish or greeting to someone in Saved Contacts",
+        speed="fast",
+        reliability="high",
+        fallback_to=["email.send"],
+    )
+
     return registry

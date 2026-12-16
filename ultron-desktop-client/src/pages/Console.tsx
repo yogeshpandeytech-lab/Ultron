@@ -52,8 +52,11 @@ function ClarificationCard() {
           <input value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder="Optional instruction (e.g. a command to run)" />
           <div className="row wrap">
             {c.actions.map((a) => (
-              <button key={a.id} className="ghost" onClick={() => reply({ action: a.id, instruction })}>{a.label}</button>
+              <button key={a.id} className={a.id === "cancel" ? "ghost danger-btn" : "ghost"} onClick={() => reply({ action: a.id, instruction })}>{a.label}</button>
             ))}
+            {instruction.trim() && (
+              <button type="button" className="primary" onClick={() => reply({ action: "custom", instruction })}>Run Custom Instruction</button>
+            )}
             <button type="button" className="ghost danger-btn" onClick={() => void n.abortTask()} title="Abort and dismiss this task">Cancel / Dismiss</button>
           </div>
         </>

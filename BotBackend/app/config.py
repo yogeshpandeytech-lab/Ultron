@@ -171,7 +171,7 @@ class Settings(BaseSettings):
     MAX_FRUSTRATION_COUNT_FOR_EMAIL_OR_AGENT_CONNECTION: int = 2
 
     #fallback model configurations for query preprocessing
-    MODEL_FALLBACK_CHAIN: list[str] = ["openai/gpt-oss-20b","llama-3.3-70b-versatile","openai/gpt-oss-120b"]
+    MODEL_FALLBACK_CHAIN: list[str] = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
     GEMINI_FALLBACK_MODEL_NAME: str = "gemini-3-flash-preview"
     TRANSIENT_RETRY_WAIT_SECONDS: int = 2
 

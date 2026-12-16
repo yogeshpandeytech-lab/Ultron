@@ -59,6 +59,25 @@ RE_SENSITIVE_TITLES = re.compile(
 )
 
 
+_TELEMETRY_QUERY_RE = re.compile(
+    r"\b(cpu|ram|memory|disk|battery|uptime|hardware|telemetry|pc\s+status|system\s+status|system\s+info|system\s+health)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_system_telemetry_query(text: str) -> bool:
+    return bool(_TELEMETRY_QUERY_RE.search((text or "").strip()))
+
+
+def _detect_greeting_date_type(text: str) -> str:
+    low = (text or "").lower()
+    if "anniversary" in low:
+        return "anniversary"
+    if "birthday" in low or "bday" in low or "b'day" in low:
+        return "birthday"
+    return "custom"
+
+
 def _normalize_proc_name(proc_name: str) -> str:
     p = (proc_name or "").strip().lower()
     if p.endswith(".exe"):
@@ -845,6 +864,35 @@ class NexusOrchestrator:
                     )
                 plan = await self._decompose_fresh_task(user_id, clean_query, provided)
 
+        if plan.status == "waiting_clarification":
+            plan.persona_settings = persona_settings
+            plan.session_roast_override = session_roast_override
+            self._active_plans[plan.plan_id] = plan
+            try:
+                await self.repository.save_plan(plan.plan_id, plan.model_dump())
+            except Exception as exc:
+                logger.warning("Could not persist clarification plan to Redis: %s", type(exc).__name__)
+            meta = plan.missing_knowledge[0] if plan.missing_knowledge and isinstance(plan.missing_knowledge[0], dict) else {}
+            suggested_actions = meta.get("suggested_actions") or [
+                {"id": "web_search", "label": "Search Web Instead"},
+                {"id": "cancel", "label": "Cancel / No Action"},
+            ]
+            missing_params = [
+                p for p in plan.missing_knowledge if isinstance(p, dict) and p.get("name")
+            ]
+            return {
+                "type": "nexus.task.clarification",
+                "plan_id": plan.plan_id,
+                "goal": plan.goal,
+                "question": plan.clarification_prompt or plan.summary or "ULTRON needs clarification before acting.",
+                "message": plan.clarification_prompt or plan.summary or "ULTRON needs clarification before acting.",
+                "suggested_actions": suggested_actions,
+                "evaluation": {
+                    "is_ready": False,
+                    "missing_parameters": missing_params,
+                },
+            }
+
         # Multi-Device Remote Task Policy Enforcement:
         # If task was dispatched remotely, enforce target permissions on PLANNED actions
         if is_remote and target_permissions is not None:
@@ -1060,23 +1108,130 @@ class NexusOrchestrator:
                 created_at=now,
             )
 
-        # Fallback: General telemetry & knowledge check (only when planner cleanly returned None)
-        safe_action = self.policy.validate(NexusAction(action="system.info", parameters={}))
-        segments.append(
-            TaskSegment(
-                segment_index=1,
-                title="System Query",
-                description="Inspect system state and knowledge.",
-                action=safe_action,
+        # Run hardware telemetry ONLY when user actually requested telemetry/status;
+        # never fake "Completed: Kaam over!" for greetings, messages, or ambiguous inputs.
+        if _is_system_telemetry_query(clean):
+            safe_action = self.policy.validate(NexusAction(action="system.info", parameters={}))
+            segments.append(
+                TaskSegment(
+                    segment_index=1,
+                    title="System Query",
+                    description="Inspect system state and knowledge.",
+                    action=safe_action,
+                )
             )
+            return SegmentedTaskPlan(
+                user_id=user_id,
+                goal=query,
+                summary="Synthesized system telemetry inspection plan.",
+                segments=segments,
+                status="in_progress",
+                created_at=now,
+            )
+
+        from app.services.contact_greeting_service import (
+            find_owner_contacts,
+            looks_like_greeting_or_send_text,
         )
 
+        contact_matches: list[dict[str, Any]] = []
+        if looks_like_greeting_or_send_text(clean):
+            try:
+                contact_matches = await find_owner_contacts(user_id, query=clean)
+            except Exception as exc:
+                logger.debug("Local contact lookup skipped during planning: %s", type(exc).__name__)
+
+        if contact_matches:
+            top = contact_matches[0]
+            date_type = _detect_greeting_date_type(clean)
+            explicit_channel = str(provided_params.get("channel") or "").strip().lower()
+            if explicit_channel in {"email", "whatsapp", "teams"}:
+                chosen_action = self.policy.validate(
+                    NexusAction(
+                        action="contacts.send_greeting",
+                        parameters={
+                            "contact_name": top["name"],
+                            "contact_id": top["id"],
+                            "channel": explicit_channel,
+                            "date_type": date_type,
+                            "message": clean,
+                        },
+                    )
+                )
+                return SegmentedTaskPlan(
+                    user_id=user_id,
+                    goal=query,
+                    summary=f"Send {date_type} greeting to {top['name']} via {explicit_channel}.",
+                    segments=[
+                        TaskSegment(
+                            segment_index=1,
+                            title=f"Send {explicit_channel} greeting to {top['name']}",
+                            description=f"Deliver verified {date_type} message to contact #{top['id']}.",
+                            action=chosen_action,
+                        )
+                    ],
+                    status="in_progress",
+                    created_at=now,
+                )
+
+            suggested: list[dict[str, str]] = []
+            if top.get("has_email"):
+                suggested.append(
+                    {
+                        "id": "send_greeting_email",
+                        "label": f"Send Email ({top.get('email_masked')})",
+                    }
+                )
+            if top.get("has_phone"):
+                suggested.append(
+                    {
+                        "id": "send_greeting_whatsapp",
+                        "label": f"Open WhatsApp ({top.get('phone_masked')})",
+                    }
+                )
+            suggested.append({"id": "cancel", "label": "Cancel (Do Not Send)"})
+            clarification_msg = (
+                f"Matched saved contact '{top['name']}'. Nothing has been sent yet — choose how to deliver this message:"
+            )
+            return SegmentedTaskPlan(
+                user_id=user_id,
+                goal=query,
+                summary=clarification_msg,
+                segments=[],
+                status="waiting_clarification",
+                clarification_prompt=clarification_msg,
+                missing_knowledge=[
+                    {
+                        "contact_id": top["id"],
+                        "contact_name": top["name"],
+                        "date_type": date_type,
+                        "suggested_actions": suggested,
+                    }
+                ],
+                created_at=now,
+            )
+
+        unclear_msg = (
+            f"I could not map '{clean[:100]}' to a specific action — nothing was sent or executed. "
+            "Specify the app, recipient email/contact, or pick an option below."
+        )
         return SegmentedTaskPlan(
             user_id=user_id,
             goal=query,
-            summary="Synthesized system telemetry inspection plan.",
-            segments=segments,
-            status="in_progress",
+            summary=unclear_msg,
+            segments=[],
+            status="waiting_clarification",
+            clarification_prompt=unclear_msg,
+            missing_knowledge=[
+                {
+                    "name": "instruction",
+                    "description": "What action should ULTRON perform (e.g. 'Send email to name@domain.com' or 'Open WhatsApp')?",
+                    "suggested_actions": [
+                        {"id": "web_search", "label": "Search Web Instead"},
+                        {"id": "cancel", "label": "Cancel / No Action"},
+                    ],
+                }
+            ],
             created_at=now,
         )
 
@@ -1132,7 +1287,10 @@ class NexusOrchestrator:
         except Exception as exc:
             logger.debug("Web briefing LLM synthesis fallback used: %s", exc)
 
-        body = synthesized or base_summary or "\n".join(f"- {row}" for row in prompt_rows[:4])
+        if synthesized and base_summary and base_summary not in synthesized:
+            body = f"{base_summary}\n\n{synthesized}"
+        else:
+            body = synthesized or base_summary or "\n".join(f"- {row}" for row in prompt_rows[:4])
         return f"### Live Web Briefing: {query_str}\n\n{body}"
 
     async def _execute_plan_segments(self, plan: SegmentedTaskPlan) -> dict[str, Any]:
@@ -1403,16 +1561,42 @@ class NexusOrchestrator:
                         exec_params = dict(params)
                         if action_name == "code.exec" and segment.operator_confirmed:
                             exec_params["confirmed"] = True
+                        if action_name.startswith("contacts."):
+                            exec_params["user_id"] = plan.user_id
                         t_bh0 = time.perf_counter()
                         handler_res = await self.policy.registry.execute(action_name, exec_params)
                         segment.result = handler_res
                         if isinstance(handler_res, dict) and handler_res.get("ok") is False:
                             segment.status = "failed"
-                            plan.summary = str(handler_res.get("stderr") or handler_res.get("reason") or "Execution failed")
+                            segment.error = str(
+                                handler_res.get("error")
+                                or handler_res.get("stderr")
+                                or handler_res.get("reason")
+                                or "Execution failed"
+                            )
+                            plan.summary = segment.error
+                        elif isinstance(handler_res, dict) and handler_res.get("requires_desktop_automation") and handler_res.get("recommended_task"):
+                            await emit_pipeline_stage(
+                                user_id=plan.user_id,
+                                task_id=plan.plan_id,
+                                task_type="Autonomous Task",
+                                node=node_key,
+                                label=node_lbl,
+                                status="completed",
+                                node_pct=100,
+                                overall_pct=60,
+                                subtitle="Escalating to Desktop UI delivery",
+                                route=action_name,
+                                latency_ms=round((time.perf_counter() - t_bh0) * 1000),
+                            )
+                            plan.gui_goal = str(handler_res["recommended_task"])
+                            return await self._execute_closed_loop_gui_agent(plan)
                         else:
                             segment.status = "completed"
-                            if isinstance(handler_res, dict) and handler_res.get("stdout"):
-                                plan.summary = str(handler_res["stdout"])[:600]
+                            if isinstance(handler_res, dict):
+                                done_text = handler_res.get("summary") or handler_res.get("stdout")
+                                if done_text:
+                                    plan.summary = str(done_text)[:600]
                         await emit_pipeline_stage(
                             user_id=plan.user_id,
                             task_id=plan.plan_id,
@@ -1546,6 +1730,8 @@ class NexusOrchestrator:
                 )
 
         p_params = self._get_plan_persona_params(plan)
+        if plan.segments and all(seg.status == "failed" for seg in plan.segments):
+            plan.status = "failed"
         if plan.status == "failed" or (not plan.segments and "Planner error:" in (plan.summary or "")):
             plan.status = "failed"
             plan.completed_at = time.time()
@@ -2143,6 +2329,8 @@ class NexusOrchestrator:
             )
 
         p_params = self._get_plan_persona_params(plan)
+        if plan.segments and all(seg.status == "failed" for seg in plan.segments):
+            plan.status = "failed"
         if plan.status == "failed" or (not plan.segments and "Planner error:" in (plan.summary or "")):
             plan.status = "failed"
             plan.completed_at = time.time()
@@ -2381,6 +2569,91 @@ class NexusOrchestrator:
                 existing_history=paused.get("action_history", []),
                 override_instruction=instruction or (f"Operator chose action: {action}"),
             )
+
+        # Handle ambiguity / contact clarification plans created by _decompose_fresh_task
+        if plan.status == "waiting_clarification" and not plan.workflow_id:
+            action = str(clarification_answers.get("action") or "").strip().lower()
+            instruction = str(
+                clarification_answers.get("instruction")
+                or clarification_answers.get("query")
+                or clarification_answers.get("guidance")
+                or ""
+            ).strip()
+            meta = plan.missing_knowledge[0] if plan.missing_knowledge and isinstance(plan.missing_knowledge[0], dict) else {}
+
+            if action in {"cancel", "dismiss"}:
+                plan.status = "cancelled"
+                return {
+                    "type": "nexus.task.cancelled",
+                    "plan_id": plan.plan_id,
+                    "goal": plan.goal,
+                    "message": "Cancelled: no message or command was sent.",
+                    "facts_message": "Cancelled: no message or command was sent.",
+                }
+
+            if action == "send_greeting_email" and meta.get("contact_id") is not None:
+                send_act = self.policy.validate(
+                    NexusAction(
+                        action="contacts.send_greeting",
+                        parameters={
+                            "contact_id": int(meta["contact_id"]),
+                            "contact_name": str(meta.get("contact_name") or plan.goal),
+                            "channel": "email",
+                            "date_type": str(meta.get("date_type") or "custom"),
+                            "message": instruction or plan.goal,
+                        },
+                    )
+                )
+                seg = TaskSegment(
+                    segment_index=1,
+                    title=f"Send Email to {meta.get('contact_name') or 'Contact'}",
+                    description="Confirmed greeting email dispatch via configured SMTP.",
+                    action=send_act,
+                    operator_confirmed=True,
+                )
+                exec_plan = SegmentedTaskPlan(
+                    user_id=user_id,
+                    goal=plan.goal,
+                    summary=f"Sending email greeting to {meta.get('contact_name') or 'contact'}.",
+                    segments=[seg],
+                    status="in_progress",
+                    created_at=time.time(),
+                    persona_settings=plan.persona_settings,
+                    session_roast_override=plan.session_roast_override,
+                )
+                self._active_plans[exec_plan.plan_id] = exec_plan
+                return await self._execute_plan_segments(exec_plan)
+
+            if action == "send_greeting_whatsapp" and meta.get("contact_id") is not None:
+                from app.services.contact_greeting_service import send_greeting_for_contact
+
+                prep = await send_greeting_for_contact(
+                    user_id=user_id,
+                    contact_id=int(meta["contact_id"]),
+                    channel="whatsapp",
+                    date_type=str(meta.get("date_type") or "custom"),
+                    message=instruction or plan.goal,
+                )
+                if prep.get("recommended_task"):
+                    return await self.plan_and_execute_task(
+                        user_id=user_id,
+                        query=str(prep["recommended_task"]),
+                        provided_params={"multi_step": True},
+                    )
+
+            if action == "web_search":
+                return await self.plan_and_execute_task(
+                    user_id=user_id,
+                    query=f"search the web for {instruction or plan.goal}",
+                )
+
+            new_query = instruction or str(clarification_answers.get("channel") or "").strip()
+            if new_query and instruction:
+                return await self.plan_and_execute_task(
+                    user_id=user_id,
+                    query=new_query,
+                    provided_params=clarification_answers,
+                )
 
         # Fallback: Learned workflow parameter resolution
         if plan.workflow_id:
@@ -2873,7 +3146,10 @@ class NexusOrchestrator:
                 else:
                     handler = self.policy.registry.get_handler(action_name)
                     if handler is not None:
-                        step_output = await self.policy.registry.execute(action_name, params)
+                        exec_params = dict(params)
+                        if action_name.startswith("contacts."):
+                            exec_params["user_id"] = user_id
+                        step_output = await self.policy.registry.execute(action_name, exec_params)
                     else:
                         raw_act = NexusAction(action=action_name, parameters=params)
                         validated = self.policy.validate(raw_act)

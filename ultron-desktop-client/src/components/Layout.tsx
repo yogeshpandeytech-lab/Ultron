@@ -7,6 +7,7 @@ import { Icon, type IconName } from "./Icon";
 import { getVaultStatus, lockVault } from "../api/contacts";
 import { VaultUnlockModal } from "./VaultUnlockModal";
 import { PresenceWatcher } from "./PresenceWatcher";
+import { TaskPromptModal } from "./TaskPromptModal";
 import { BRAND } from "../lib/brand";
 
 const NAV: { to: string; label: string; icon: IconName; admin?: boolean }[] = [
@@ -171,6 +172,7 @@ export function Layout() {
       </main>
 
       <PresenceWatcher />
+      <TaskPromptModal />
 
       <VaultUnlockModal
         isOpen={unlockModalOpen}

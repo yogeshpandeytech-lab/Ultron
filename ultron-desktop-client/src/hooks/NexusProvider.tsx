@@ -853,13 +853,20 @@ export function NexusProvider({ children }: { children: ReactNode }) {
           addLog("task", `Done: ${doneSummary}`);
           break;
         }
-        case "nexus.task.cancelled":
-          setTask((t) => ({ ...t, status: "stopped", summary: str(msg.message, "Stopped") }));
+        case "nexus.task.cancelled": {
+          const cancelMsg = str(msg.message, "Stopped");
+          setTask((t) => ({ ...t, status: "stopped", summary: cancelMsg }));
+          if (activeOrganizerTaskIdRef.current) {
+            const tid = activeOrganizerTaskIdRef.current;
+            activeOrganizerTaskIdRef.current = null;
+            void updateTask(tid, { completed: false, notes: `Cancelled: ${cancelMsg.slice(0, 160)}` }).catch(() => {});
+          }
           setConfirmation(null);
           setClarification(null);
           setLive(null);
           addLog("task", str(msg.message, "Task cancelled"));
           break;
+        }
         case "nexus.task.failed": {
           const failMsg = str(msg.error, "Task failed");
           setTask((t) => ({ ...t, status: "failed", summary: failMsg }));
