@@ -451,3 +451,29 @@ async def test_fast_stt_falls_back_on_no_speech_error_instead_of_aborting() -> N
     assert res["transcript"] == "hey ultron open notepad"
 
 
+@pytest.mark.asyncio
+async def test_hinglish_task_normalized_to_english_and_routed_to_react() -> None:
+    from app.nexus.application.orchestrator import (
+        NexusOrchestrator,
+        _deterministic_hinglish_to_english,
+        _normalize_task_query_to_english,
+    )
+
+    hinglish = (
+        "ek kaam kro phle youtube mai dilkashi gaana play kro uske baad mujhe vs code mai "
+        "kuch kaam krna hai to use open kr dena or ek notepad mai vs code open ho gya hai ye likh dena"
+    )
+    assert NexusOrchestrator.is_compound_cross_app_goal(hinglish) is True
+
+    fallback_en = _deterministic_hinglish_to_english(hinglish)
+    assert "first" in fallback_en.lower()
+    assert "and then" in fallback_en.lower()
+    assert "open" in fallback_en.lower()
+    assert "write" in fallback_en.lower()
+
+    with patch("app.utils.translation_helper.translation_service.translate", AsyncMock(return_value="First play dilkashi song on YouTube, then open VS Code, and write 'VS Code is open' in Notepad.")):
+        en = await _normalize_task_query_to_english(hinglish)
+    assert "YouTube" in en and "VS Code" in en and "Notepad" in en
+
+
+

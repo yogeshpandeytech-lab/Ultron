@@ -78,6 +78,50 @@ def _detect_greeting_date_type(text: str) -> str:
     return "custom"
 
 
+_HINGLISH_HINT_RE = re.compile(
+    r"[\u0900-\u097F]|\b(?:karo|kro|khol|chala|band\s+k(?:ar|r)|likh|bhej|bhejo|uske\s+baad|baad\s+mein|"
+    r"phle|pehle|mujhe|gaana|batao|dikhao|krna|kr\s+dena|ho\s+gya|ek\s+kaam)\b",
+    re.IGNORECASE,
+)
+
+
+def _deterministic_hinglish_to_english(text: str) -> str:
+    """Fast local fallback normalizing common Hinglish task connectors/verbs into English."""
+    out = (text or "").strip()
+    replacements = (
+        (r"\bek\s+kaam\s+k(?:ar|r)o\b", ""),
+        (r"\b(?:phle|pehle)\b", "first"),
+        (r"\b(?:uske\s+baad|baad\s+mein|aur\s+fir)\b", "and then"),
+        (r"\bchala\s+do\b|\bplay\s+k(?:ar|r)o\b", "play"),
+        (r"\bkhol\s+do\b|\bopen\s+k(?:ar|r)(?:\s+dena|\s+do)?\b", "open"),
+        (r"\bband\s+k(?:ar|r)(?:\s+dena|\s+do)?\b", "close"),
+        (r"\blikh\s*(?:dena|do)\b", "write"),
+        (r"\bbhej\s*(?:dena|do)?\b|\bbhejo\b", "send"),
+        (r"\bmai\b|\bmein\b", "in"),
+        (r"\bor\b|\baur\b", "and"),
+    )
+    for pat, rep in replacements:
+        out = re.sub(pat, rep, out, flags=re.IGNORECASE)
+    return re.sub(r"\s{2,}", " ", out).strip(" ,")
+
+
+async def _normalize_task_query_to_english(text: str) -> str:
+    """Translate Hinglish/non-English task instructions into crisp English for reliable planning."""
+    clean = (text or "").strip()
+    if not clean or not _HINGLISH_HINT_RE.search(clean):
+        return clean
+    try:
+        from app.utils.translation_helper import translation_service
+
+        if translation_service.is_loaded:
+            translated = await asyncio.wait_for(translation_service.translate(clean), timeout=3.5)
+            if translated and translated.strip() and translated.strip().lower() != clean.lower():
+                return translated.strip()
+    except Exception:
+        pass
+    return _deterministic_hinglish_to_english(clean)
+
+
 def _normalize_proc_name(proc_name: str) -> str:
     p = (proc_name or "").strip().lower()
     if p.endswith(".exe"):
@@ -740,6 +784,8 @@ class NexusOrchestrator:
         now = time.time()
         provided = dict(provided_params or {})
         clean_query, _ = mask_secrets(query.strip())
+        normalized_query = await _normalize_task_query_to_english(clean_query)
+        planning_query = normalized_query or clean_query
         self._aborted_users.discard(str(user_id))
         cur_t = asyncio.current_task()
         if cur_t:
@@ -841,7 +887,10 @@ class NexusOrchestrator:
                         status="matched",
                     )
             else:
-                if not is_remote and self.is_compound_cross_app_goal(clean_query, provided_params=provided):
+                if not is_remote and (
+                    self.is_compound_cross_app_goal(clean_query, provided_params=provided)
+                    or self.is_compound_cross_app_goal(planning_query, provided_params=provided)
+                ):
                     await emit_pipeline_stage(
                         user_id=user_id,
                         task_id=f"TASK-{int(now) % 10000:04d}",
@@ -851,18 +900,18 @@ class NexusOrchestrator:
                         status="running",
                         node_pct=45,
                         overall_pct=28,
-                        subtitle=f"Chaining steps for: {clean_query[:52]}",
+                        subtitle=f"Chaining steps for: {planning_query[:52]}",
                         route="react_loop",
                     )
                     return await self.execute_react_loop(
                         user_id=user_id,
-                        goal=clean_query,
+                        goal=planning_query,
                         max_steps=int(provided.get("max_steps") or 8),
                         background_mode=bool(provided.get("background_mode")),
                         active_app=str(fg_app or ""),
                         _from_planner=True,
                     )
-                plan = await self._decompose_fresh_task(user_id, clean_query, provided)
+                plan = await self._decompose_fresh_task(user_id, planning_query, provided)
 
         if plan.status == "waiting_clarification":
             plan.persona_settings = persona_settings
@@ -2857,7 +2906,7 @@ class NexusOrchestrator:
 
         has_chain_marker = bool(
             re.search(
-                r"\b(and\s+then|then|after\s+that|followed\s+by|uske\s+baad|fir|aur\s+fir)\b|->|\band\b",
+                r"\b(and\s+then|then|after\s+that|followed\s+by|uske\s+baad|baad\s+mein|fir|aur\s+fir|phle|pehle)\b|->|\b(?:and|aur|or)\b",
                 text,
             )
         )
@@ -2865,11 +2914,12 @@ class NexusOrchestrator:
             return False
 
         domain_patterns = (
-            r"\b(open|launch|youtube|chrome|edge|browser|url|website|tab)\b",
+            r"\b(open|launch|khol|vs\s*code|vscode|youtube|chrome|edge|browser|url|website|tab)\b",
+            r"\b(play|chala|song|music|video|gaana)\b",
             r"\b(search|find|lookup|look\s+up|research|summary|summarize)\b",
             r"\b(copy|extract|capture|screenshot|read|paste|grab)\b",
-            r"\b(email|gmail|mail|outlook|send|draft|reply)\b",
-            r"\b(file|save|write|folder|notes?|document|csv|pdf)\b",
+            r"\b(email|gmail|mail|outlook|send|draft|reply|bhej|bhejo)\b",
+            r"\b(file|save|write|likh|folder|notes?|notepad|document|csv|pdf)\b",
             r"\b(click|type|fill|scroll|press|submit|login)\b",
         )
         matched_domains = sum(1 for pat in domain_patterns if re.search(pat, text))
