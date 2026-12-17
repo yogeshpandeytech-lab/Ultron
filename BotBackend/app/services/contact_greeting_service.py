@@ -300,10 +300,17 @@ async def send_greeting_for_contact(
                 "error": f"Contact '{contact['name']}' does not have a phone number saved.",
             }
         handle_hint = f" ({phone})" if phone and target_app == "WhatsApp" else ""
-        recommended_task = (
-            f"Open {target_app}, search for \"{contact['name']}\"{handle_hint}, "
-            f"type and send this exact greeting: {final_body}"
-        )
+        if target_app == "WhatsApp":
+            recommended_task = (
+                f"Try opening WhatsApp Desktop (or open https://web.whatsapp.com in browser if desktop app is not installed), "
+                f"verify the window opened, search for \"{contact['name']}\"{handle_hint}, "
+                f"type and send this exact greeting: {final_body}"
+            )
+        else:
+            recommended_task = (
+                f"Open {target_app}, verify the window opened, search for \"{contact['name']}\"{handle_hint}, "
+                f"type and send this exact greeting: {final_body}"
+            )
         return {
             "ok": True,
             "sent": False,

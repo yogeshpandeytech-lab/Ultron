@@ -2993,6 +2993,8 @@ class NexusOrchestrator:
         artifacts: dict[str, str] = {}
         pivot_directive = ""
         final_answer = ""
+        goal_completed = False
+        live_active_app = active_app
 
         for step_idx in range(1, capped_steps + 1):
             if str(user_id) in self._aborted_users:
@@ -3004,21 +3006,32 @@ class NexusOrchestrator:
                     "message": "ReAct execution aborted by user.",
                 }
 
+            if step_executor is None:
+                try:
+                    from app.nexus.infrastructure.windows_background import get_foreground_app_name
+
+                    fg_now = get_foreground_app_name()
+                    if fg_now:
+                        live_active_app = fg_now
+                except Exception:
+                    pass
+
             system_prompt = (
                 f"{catalog_prompt}"
                 f"{bg_directive}\n\n"
                 "EXECUTION & LIVE TASK UPDATION RULES:\n"
                 "- Write a clear, concise 1-sentence status in 'thought' (visible live to the user: what just happened + why you chose this next step).\n"
+                "- Verify each sub-task succeeded before advancing (check `ok`, `verified`, and `Active App` in history). If a desktop app (like WhatsApp) fails to open or is not installed, do NOT repeat app.open — immediately pivot to browser web URL (e.g. https://web.whatsapp.com) or an alternate tool.\n"
                 "- Carry extracted outputs between steps using '{last_output}' inside tool parameters (e.g. email body, typed text).\n"
-                "- Never repeat an identical action+parameters that just failed or stalled; pivot strategy immediately (e.g. browser.open_url/web.fetch, Ctrl+E in Teams, or UIA/Background).\n"
-                "- Only set 'done': true after the goal is verified, with an honest 'final_answer' summarizing exact results (or exact blocker if stopped).\n\n"
+                "- Never repeat an identical action+parameters that just failed or stalled; pivot strategy immediately.\n"
+                "- Only set 'done': true after the final goal is actually verified, with an honest 'final_answer'.\n\n"
                 "Respond ONLY with valid JSON for the next ReAct step:\n"
                 '{"thought": "...", "strategy": "cli|code_agent|mcp|win32_uia|vision_gui|web|background", '
                 '"action": "<tool_name>", "parameters": {...}, "done": false, "final_answer": ""}'
             )
             user_prompt = (
                 f"Goal: {clean_goal}\n"
-                f"Active App: {active_app or 'unknown'}\n"
+                f"Active App: {live_active_app or 'unknown'}\n"
                 f"Step: {step_idx}/{capped_steps}\n"
                 f"History: {_json.dumps(history[-4:], default=str)}\n"
                 f"{('Latest Output: ' + artifacts['last_output'] + chr(10)) if artifacts.get('last_output') else ''}"
@@ -3079,6 +3092,14 @@ class NexusOrchestrator:
                 }
 
             if decision.get("done"):
+                if history and not any(h.get("ok") for h in history):
+                    final_answer = str(
+                        decision.get("final_answer")
+                        or "Goal was NOT completed because every attempted sub-task failed or remained unverified."
+                    )
+                    goal_completed = False
+                    break
+                goal_completed = True
                 final_answer = str(decision.get("final_answer") or decision.get("thought") or "Task completed.")
                 await self._emit_strategy_step(
                     user_id=user_id,
@@ -3172,7 +3193,38 @@ class NexusOrchestrator:
 
             prev_state = history[-1].get("state_sig", "") if history else ""
             stalled = bool(state_sig and prev_state and state_sig == prev_state)
-            no_op_or_failed = (not step_ok) or stalled
+
+            # Sub-task status check: verify app/browser launch before advancing
+            step_verified = step_ok
+            active_after = live_active_app
+            verify_note = ""
+            if step_executor is None and action_name == "app.open":
+                target_app = str(params.get("app") or params.get("app_name") or params.get("name") or "").strip().lower()
+                await asyncio.sleep(0.5)
+                try:
+                    from app.nexus.infrastructure.windows_background import get_foreground_app_name
+
+                    fg_after = get_foreground_app_name()
+                    if fg_after:
+                        active_after = fg_after
+                        live_active_app = fg_after
+                except Exception:
+                    pass
+                if not step_ok:
+                    step_verified = False
+                    verify_note = (
+                        f"SUB-TASK VERIFICATION FAILED: '{target_app or 'app'}' did not launch. "
+                        "Do NOT retry app.open; if a web version exists (e.g. https://web.whatsapp.com), "
+                        "pivot immediately to browser.open_url/browser.navigate."
+                    )
+                elif target_app and target_app not in (active_after or "").lower():
+                    step_verified = False
+                    verify_note = (
+                        f"SUB-TASK CHECK: '{target_app}' is not in foreground after launch "
+                        f"(active window is '{active_after or 'unknown'}'). Verify or pivot to web URL."
+                    )
+
+            no_op_or_failed = (not step_ok) or (not step_verified) or stalled
 
             if step_ok and step_output is not None:
                 if isinstance(step_output, dict):
@@ -3200,6 +3252,8 @@ class NexusOrchestrator:
                 "reasoning": reasoning,
                 "pivoted": pivoted,
                 "ok": step_ok,
+                "verified": step_verified,
+                "active_app_after": active_after,
                 "no_op_or_failed": no_op_or_failed,
                 "state_sig": state_sig,
                 "output": step_output,
@@ -3207,11 +3261,52 @@ class NexusOrchestrator:
 
             if no_op_or_failed and not pivoted:
                 pivot_directive = (
-                    f"\nPOST-ACTION REFLECTION: Step {step_idx} ({action_name}) failed or did not change state. "
-                    "Consider pivoting to another strategy/tool instead of repeating the same call."
+                    f"\n{verify_note}"
+                    if verify_note
+                    else (
+                        f"\nPOST-ACTION REFLECTION: Step {step_idx} ({action_name}) failed or did not change state. "
+                        "Consider pivoting to another strategy/tool instead of repeating the same call."
+                    )
                 )
-            elif step_ok:
+            elif step_ok and step_verified:
                 pivot_directive = ""
+
+        if not goal_completed:
+            last_step = history[-1] if history else {}
+            last_action = str(last_step.get("action") or "none")
+            last_err = ""
+            if isinstance(last_step.get("output"), dict):
+                last_err = str(
+                    last_step["output"].get("error")
+                    or last_step["output"].get("reason")
+                    or ""
+                ).strip()
+            failure_summary = final_answer or (
+                f"Task NOT completed after {len(history)} step(s) — last sub-task '{last_action}' "
+                f"{'failed (' + last_err[:140] + ')' if last_err else 'could not be verified'}."
+            )
+            await self._emit_strategy_step(
+                user_id=user_id,
+                plan_id=plan_id,
+                step_index=len(history) or 1,
+                strategy_used="react",
+                reasoning=failure_summary,
+                model_used=model_used,
+                action=last_action if history else None,
+                status="error",
+            )
+            return {
+                "type": "nexus.task.failed",
+                "status": "failed",
+                "plan_id": plan_id,
+                "goal": clean_goal,
+                "background_mode": background_mode,
+                "steps": history,
+                "step_count": len(history),
+                "error": failure_summary,
+                "summary": failure_summary,
+                "message": failure_summary,
+            }
 
         if not final_answer:
             final_answer = f"Completed {len(history)} ReAct step(s) for: {clean_goal}"

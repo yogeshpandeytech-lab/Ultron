@@ -302,3 +302,121 @@ async def test_send_direct_email_validation_and_helpers() -> None:
     subj, body = build_greeting_content("Rajendra", date_type="birthday")
     assert subj == "Happy Birthday, Rajendra!"
     assert "Happy birthday Rajendra!" in body
+
+
+@pytest.mark.asyncio
+async def test_react_loop_never_fakes_completed_when_max_steps_reached_or_all_failed(tmp_path) -> None:
+    import json
+    from app.nexus.application.planner import NexusPlanner
+
+    registry = build_default_registry()
+    policy = NexusPolicyService(registry)
+    wf = WorkflowMemoryStore(storage_path=tmp_path / "wf.json")
+
+    async def always_continue_llm(_sys: str, _usr: str) -> str:
+        return json.dumps({
+            "thought": "Trying to open WhatsApp",
+            "strategy": "cli",
+            "action": "app.open",
+            "parameters": {"app": "WhatsApp"},
+            "done": False,
+        })
+
+    async def failing_step(_act: str, _params: dict, _strat: str):
+        return {"ok": False, "error": "WhatsApp is not installed"}
+
+    orch = NexusOrchestrator(
+        planner=NexusPlanner(llm_generate=always_continue_llm, registry=registry),
+        policy=policy,
+        repository=_fake_repo(),
+        transport=_fake_transport(),
+        workflow_memory=wf,
+    )
+
+    res = await orch.execute_react_loop(
+        user_id="2",
+        goal="Open WhatsApp and message Rajendra",
+        max_steps=3,
+        step_executor=failing_step,
+        _from_planner=True,
+    )
+    assert res["type"] == "nexus.task.failed"
+    assert res["status"] == "failed"
+    assert "Task NOT completed" in res["summary"]
+    assert "Completed 3 ReAct step(s)" not in res["summary"]
+    assert res.get("recorded_macro_id") is None
+
+    # Premature done=True after failed step must also return failed
+    turns = iter([
+        json.dumps({"thought": "Open app", "strategy": "cli", "action": "app.open", "parameters": {"app": "WhatsApp"}, "done": False}),
+        json.dumps({"thought": "Pretend done", "strategy": "cli", "done": True, "final_answer": "Sent!"}),
+    ])
+
+    async def premature_done_llm(_sys: str, _usr: str) -> str:
+        return next(turns)
+
+    orch2 = NexusOrchestrator(
+        planner=NexusPlanner(llm_generate=premature_done_llm, registry=registry),
+        policy=policy,
+        repository=_fake_repo(),
+        transport=_fake_transport(),
+        workflow_memory=wf,
+    )
+    res2 = await orch2.execute_react_loop(
+        user_id="2",
+        goal="Open WhatsApp and send greeting",
+        max_steps=4,
+        step_executor=failing_step,
+        _from_planner=True,
+    )
+    assert res2["type"] == "nexus.task.failed"
+    assert res2["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_react_loop_verifies_app_open_subtask_and_injects_pivot_directive(tmp_path) -> None:
+    import json
+    from app.nexus.application.planner import NexusPlanner
+
+    registry = build_default_registry()
+    policy = NexusPolicyService(registry)
+    wf = WorkflowMemoryStore(storage_path=tmp_path / "wf.json")
+    seen_prompts: list[str] = []
+
+    turns = iter([
+        json.dumps({"thought": "Open WhatsApp", "strategy": "cli", "action": "app.open", "parameters": {"app": "WhatsApp"}, "done": False}),
+        json.dumps({"thought": "Pivot to WhatsApp Web", "strategy": "web", "action": "browser.open_url", "parameters": {"url": "https://web.whatsapp.com"}, "done": False}),
+        json.dumps({"thought": "Opened WhatsApp Web", "strategy": "web", "done": True, "final_answer": "Opened WhatsApp Web."}),
+    ])
+
+    async def pivot_llm(_sys: str, usr: str) -> str:
+        seen_prompts.append(usr)
+        return next(turns)
+
+    orch = NexusOrchestrator(
+        planner=NexusPlanner(llm_generate=pivot_llm, registry=registry),
+        policy=policy,
+        repository=_fake_repo(),
+        transport=_fake_transport(),
+        workflow_memory=wf,
+    )
+    orch.create_command_for_action = AsyncMock(return_value=SimpleNamespace(id="cmd-1"))
+    orch.transport.wait_for_command_result = AsyncMock(
+        side_effect=[
+            {"success": False, "error": "Application 'WhatsApp' not found"},
+            {"success": True, "data": {"url": "https://web.whatsapp.com"}},
+        ]
+    )
+
+    with patch("app.nexus.infrastructure.windows_background.get_foreground_app_name", return_value="chrome.exe"):
+        res = await orch.execute_react_loop(
+            user_id="2",
+            goal="Open WhatsApp and send message",
+            max_steps=4,
+            _from_planner=True,
+        )
+
+    assert res["type"] == "nexus.task.completed"
+    assert res["steps"][0]["verified"] is False
+    assert any("SUB-TASK VERIFICATION FAILED" in p for p in seen_prompts[1:])
+
