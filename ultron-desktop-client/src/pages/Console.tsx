@@ -240,11 +240,16 @@ export function Console() {
             <button
               className={`mic ${n.recording ? "live" : ""}`}
               disabled={!connected || (voiceBusy && !n.handsFreeMode)}
-              onMouseDown={() => void n.startRecording()}
-              onMouseUp={n.stopRecording}
-              onMouseLeave={n.stopRecording}
-              onTouchStart={() => void n.startRecording()}
-              onTouchEnd={n.stopRecording}
+              onPointerDown={(e) => {
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  /* ignore */
+                }
+                void n.startRecording();
+              }}
+              onPointerUp={n.stopRecording}
+              onPointerCancel={n.stopRecording}
               style={{ flex: 1 }}
             >
               <Icon name="mic" size={20} /> {n.recording ? "Release to send" : "Hold to talk"}

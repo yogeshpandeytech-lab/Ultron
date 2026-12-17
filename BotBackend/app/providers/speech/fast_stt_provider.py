@@ -126,6 +126,7 @@ class FastHybridSTTProvider:
             raise ProviderResponseError("No enabled STT providers configured.")
 
         last_error: Exception | None = None
+        all_no_speech = True
         failed_model_name: str | None = None
         failure_reason: str | None = None
 
@@ -256,9 +257,14 @@ class FastHybridSTTProvider:
 
                 raise ProviderError(f"Unsupported STT provider: {entry.provider}")
 
-            except NoSpeechDetectedError:
-                raise
+            except NoSpeechDetectedError as exc:
+                last_error = exc
+                failed_model_name = model_display
+                failure_reason = str(exc) or "no speech detected"
+                logger.warning("STT provider %s detected no speech (%s); falling back...", model_display, failure_reason)
+                continue
             except (asyncio.TimeoutError, TimeoutError):
+                all_no_speech = False
                 reason = f"timed out after {timeout_sec}s"
                 last_error = ProviderError(reason)
                 failed_model_name = model_display
@@ -266,11 +272,15 @@ class FastHybridSTTProvider:
                 logger.warning("STT provider %s %s; falling back...", model_display, reason)
                 continue
             except Exception as exc:
+                all_no_speech = False
                 last_error = exc
                 failed_model_name = model_display
                 failure_reason = str(exc) or type(exc).__name__
                 logger.warning("STT provider %s failed (%s); falling back...", model_display, failure_reason)
                 continue
+
+        if all_no_speech and isinstance(last_error, NoSpeechDetectedError):
+            raise last_error
 
         raise ProviderResponseError(
             f"All configured speech transcription providers failed ({last_error}). Please try speaking again."

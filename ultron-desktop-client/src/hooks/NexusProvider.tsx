@@ -236,7 +236,8 @@ const MIME_CANDIDATES = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;code
 const pickMime = () =>
   MIME_CANDIDATES.find((m) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(m)) ?? "";
 
-const WAKE_PHRASE_RE = /\b(?:hey|hi|ok|okay|hello|yo|wake\s*up|sun|suno)\s+u?l?tr[oa]n\b|\bu?ltron\s+wake\s*up\b|\bhey\s+ultra\b/i;
+const WAKE_PHRASE_RE =
+  /\b(?:hey|hi|ok|okay|hello|yo|wake\s*up|sun|suno)\s+(?:u?l?tr[oa]n|electron|altron|alltron|ultran|otron|ultra)\b|\b(?:ultron|electron|altron)\s+wake\s*up\b|\bhey\s+ultra\b/i;
 
 function playWakeChime(): void {
   try {
@@ -1457,18 +1458,148 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       };
     };
     const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
-    if (!Ctor) {
-      setWakeWordListening(false);
-      return;
-    }
 
     let cancelled = false;
     let triggered = false;
-    let rec: InstanceType<typeof Ctor> | null = null;
+    let rec: InstanceType<NonNullable<typeof Ctor>> | null = null;
     let restartTimer: number | null = null;
+    let vadCleanup: (() => void) | null = null;
+    let speechErrors = 0;
+
+    const triggerWake = (heard: string) => {
+      if (cancelled || triggered) return false;
+      const match = heard.match(WAKE_PHRASE_RE);
+      if (!match) return false;
+      const afterWake = heard.slice((match.index ?? 0) + match[0].length).replace(/^[\s,.:!?-]+/, "").trim();
+      triggered = true;
+      setWakeWordListening(false);
+      try { rec?.stop(); } catch { /* ignore */ }
+      vadCleanup?.();
+      vadCleanup = null;
+      playWakeChime();
+
+      if (afterWake.length >= 3) {
+        addLog("voice", `Wake triggered: "${afterWake}"`);
+        toast.push("info", `Hey Ultron -> "${afterWake}"`);
+        dispatchTextCommand(afterWake);
+      } else {
+        addLog("voice", 'Wake phrase "Hey Ultron" heard — listening...');
+        toast.push("info", "Hey Ultron active — speak your command");
+        window.setTimeout(() => {
+          if (!cancelled) void startRecording({ autoStopOnSilence: true });
+        }, 180);
+      }
+      return true;
+    };
+
+    const startVadWakeFallback = async () => {
+      if (cancelled || triggered || vadCleanup) return;
+      const mime = pickMime();
+      if (!mime || typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+        setWakeWordListening(false);
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (cancelled || triggered) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        const ctx = new AudioContext();
+        const source = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        source.connect(analyser);
+        const buf = new Uint8Array(analyser.fftSize);
+
+        let activeRec: MediaRecorder | null = null;
+        let chunks: Blob[] = [];
+        let speaking = false;
+        let speechStartAt = 0;
+        let lastVoiceAt = 0;
+        let transcribing = false;
+
+        const beginBurst = () => {
+          if (activeRec || transcribing || cancelled || triggered) return;
+          chunks = [];
+          const r = new MediaRecorder(stream, { mimeType: mime });
+          activeRec = r;
+          r.ondataavailable = (ev) => {
+            if (ev.data.size > 0) chunks.push(ev.data);
+          };
+          r.onstop = async () => {
+            activeRec = null;
+            const dur = Date.now() - speechStartAt;
+            if (cancelled || triggered || dur < 320 || chunks.length === 0) return;
+            transcribing = true;
+            try {
+              const blob = new Blob(chunks, { type: mime });
+              const token = await getFreshAccessToken().catch(() => session.accessToken);
+              const uid = String(session.user?.id ?? session.userId ?? "2");
+              const form = new FormData();
+              form.append("file", blob, mime.includes("ogg") ? "wake.ogg" : "wake.webm");
+              form.append("user_id", uid);
+              const resp = await fetch(`${CONFIG.API_BASE_URL}/speech/transcribe`, {
+                method: "POST",
+                headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+                body: form,
+              });
+              if (resp.ok) {
+                const body = (await resp.json()) as { data?: { transcript?: string }; transcript?: string };
+                const text = String(body?.data?.transcript ?? body?.transcript ?? "").trim();
+                if (text) triggerWake(text);
+              }
+            } catch {
+              /* ignore transient wake STT errors */
+            } finally {
+              transcribing = false;
+            }
+          };
+          r.start(200);
+        };
+
+        const timer = window.setInterval(() => {
+          if (cancelled || triggered) return;
+          analyser.getByteTimeDomainData(buf);
+          let sum = 0;
+          for (const v of buf) sum += ((v - 128) / 128) ** 2;
+          const levelNow = Math.min(1, Math.sqrt(sum / buf.length) * 3);
+          const now = Date.now();
+          if (levelNow >= 0.085) {
+            lastVoiceAt = now;
+            if (!speaking) {
+              speaking = true;
+              speechStartAt = now;
+              beginBurst();
+            }
+          } else if (speaking && (now - lastVoiceAt > 650 || now - speechStartAt > 3600)) {
+            speaking = false;
+            if (activeRec && activeRec.state !== "inactive") activeRec.stop();
+          }
+          if (speaking && now - speechStartAt > 3600) {
+            speaking = false;
+            if (activeRec && activeRec.state !== "inactive") activeRec.stop();
+          }
+        }, 75);
+
+        setWakeWordListening(true);
+        vadCleanup = () => {
+          window.clearInterval(timer);
+          try { if (activeRec && activeRec.state !== "inactive") activeRec.stop(); } catch { /* ignore */ }
+          stream.getTracks().forEach((t) => t.stop());
+          void ctx.close().catch(() => {});
+        };
+      } catch {
+        setWakeWordListening(false);
+      }
+    };
 
     const startListener = () => {
       if (cancelled || triggered) return;
+      if (!Ctor) {
+        void startVadWakeFallback();
+        return;
+      }
       try {
         rec = new Ctor();
         rec.lang = "en-IN";
@@ -1476,6 +1607,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
         rec.interimResults = true;
         rec.onresult = (ev) => {
           if (cancelled || triggered) return;
+          speechErrors = 0;
           const startIdx = typeof ev.resultIndex === "number" ? ev.resultIndex : 0;
           let heard = "";
           let isFinal = false;
@@ -1485,35 +1617,25 @@ export function NexusProvider({ children }: { children: ReactNode }) {
           }
           const match = heard.match(WAKE_PHRASE_RE);
           if (!match) return;
-
           const afterWake = heard.slice((match.index ?? 0) + match[0].length).replace(/^[\s,.:!?-]+/, "").trim();
-          // If user gave a full command after "Hey Ultron, ..." wait briefly for final phrase or trigger immediately once complete
           if (afterWake && !isFinal) return;
-
-          triggered = true;
-          setWakeWordListening(false);
-          try { rec?.stop(); } catch { /* ignore */ }
-          playWakeChime();
-
-          if (afterWake.length >= 3) {
-            addLog("voice", `Wake triggered: "${afterWake}"`);
-            toast.push("info", `Hey Ultron -> "${afterWake}"`);
-            dispatchTextCommand(afterWake);
-          } else {
-            addLog("voice", 'Wake phrase "Hey Ultron" heard — listening...');
-            toast.push("info", "Hey Ultron active — speak your command");
-            window.setTimeout(() => {
-              if (!cancelled) void startRecording({ autoStopOnSilence: true });
-            }, 180);
-          }
+          triggerWake(heard);
         };
         rec.onerror = (ev) => {
-          if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+          if (ev.error === "not-allowed") {
             cancelled = true;
             setWakeWordListening(false);
+            return;
+          }
+          speechErrors += 1;
+          if (ev.error === "network" || ev.error === "service-not-allowed" || ev.error === "audio-capture" || speechErrors >= 2) {
+            try { rec?.stop(); } catch { /* ignore */ }
+            rec = null;
+            void startVadWakeFallback();
           }
         };
         rec.onend = () => {
+          if (vadCleanup) return;
           setWakeWordListening(false);
           if (!cancelled && !triggered) {
             restartTimer = window.setTimeout(startListener, 450);
@@ -1522,7 +1644,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
         rec.start();
         setWakeWordListening(true);
       } catch {
-        setWakeWordListening(false);
+        void startVadWakeFallback();
       }
     };
 
@@ -1532,6 +1654,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       setWakeWordListening(false);
       if (restartTimer) window.clearTimeout(restartTimer);
       try { rec?.stop(); } catch { /* ignore */ }
+      vadCleanup?.();
     };
   }, [wakeWordEnabled, handsFreeMode, recording, voice, link, addLog, toast, dispatchTextCommand, startRecording]);
 

@@ -420,3 +420,34 @@ async def test_react_loop_verifies_app_open_subtask_and_injects_pivot_directive(
     assert res["steps"][0]["verified"] is False
     assert any("SUB-TASK VERIFICATION FAILED" in p for p in seen_prompts[1:])
 
+
+@pytest.mark.asyncio
+async def test_fast_stt_falls_back_on_no_speech_error_instead_of_aborting() -> None:
+    from app.core.exceptions import NoSpeechDetectedError
+    from app.providers.speech.fast_stt_provider import FastHybridSTTProvider
+    from app.services.model_router_service import ModelChainEntry
+
+    stt = FastHybridSTTProvider()
+    stt.groq_api_key = "gsk_test_key"
+
+    chain = [
+        ModelChainEntry(id="dg", provider="deepgram", model="nova-3", label="deepgram/nova-3", timeout_seconds=5.0),
+        ModelChainEntry(id="gw", provider="groq_whisper", model="whisper-large-v3-turbo", label="groq_whisper/whisper-large-v3-turbo", timeout_seconds=5.0),
+    ]
+    fake_router = MagicMock()
+    fake_router.get_chain.return_value = chain
+
+    fake_dg = MagicMock()
+    fake_dg.transcribe = AsyncMock(side_effect=NoSpeechDetectedError("empty"))
+
+    with (
+        patch("app.providers.speech.fast_stt_provider.get_model_router_service", return_value=fake_router),
+        patch("app.providers.speech.fast_stt_provider.DeepgramSTTProvider", return_value=fake_dg),
+        patch("app.providers.speech.fast_stt_provider.emit_fallback_notice", AsyncMock()),
+        patch.object(stt, "_transcribe_groq_sync", return_value={"transcript": "hey ultron open notepad", "confidence": 0.95}),
+    ):
+        res = await stt.transcribe(b"RIFF\x00\x00\x00\x00WAVEfmt ", filename="wake.wav")
+
+    assert res["transcript"] == "hey ultron open notepad"
+
+
