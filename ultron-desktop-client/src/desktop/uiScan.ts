@@ -120,11 +120,11 @@ export async function syncPrivacySettingsFromBackend(baseUrl: string, token: str
       });
       return;
     }
-    // Fail-closed: clear allowlist if response is not ok
-    savePrivacySettings({ allowlist: [], denylist: [] });
+    // Fail-closed: clear allowlist if response is not ok (blocked apps stay blocked)
+    savePrivacySettings({ allowlist: [], denylist: getPrivacySettings().denylist });
   } catch {
-    // Fail-closed: clear allowlist if backend unreachable
-    savePrivacySettings({ allowlist: [], denylist: [] });
+    // Fail-closed: clear allowlist if backend unreachable (blocked apps stay blocked)
+    savePrivacySettings({ allowlist: [], denylist: getPrivacySettings().denylist });
   }
 }
 

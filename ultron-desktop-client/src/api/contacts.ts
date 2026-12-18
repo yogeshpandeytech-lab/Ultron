@@ -102,12 +102,12 @@ export async function listContacts(query?: string): Promise<ContactItem[]> {
   const params: Record<string, string> = {};
   if (query) params.query = query;
   const res = await api.get<ContactItem[]>("/contacts", { params });
-  return res.data;
+  return Array.isArray(res.data) ? res.data : [];
 }
 
 export async function getUpcomingDates(days = 14): Promise<UpcomingDateItem[]> {
   const res = await api.get<UpcomingDateItem[]>("/contacts/upcoming", { params: { days } });
-  return res.data;
+  return Array.isArray(res.data) ? res.data : [];
 }
 
 export async function getContact(contactId: number): Promise<ContactItem> {

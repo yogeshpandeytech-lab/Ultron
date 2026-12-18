@@ -179,7 +179,8 @@ async def test_compound_cross_app_goal_auto_routes_to_react_with_background_mode
         provided_params={"background_mode": True},
     )
 
-    assert res["type"] == "nexus.task.completed"
+    # Only the search ran: copying and emailing never happened, so this must not be reported as done.
+    assert res["type"] != "nexus.task.completed"
     assert res["background_mode"] is True
     assert res["step_count"] == 1
     assert any("ZERO-CURSOR BACKGROUND MODE" in sp for sp, _ in captured_prompts)

@@ -2,6 +2,8 @@
 
 describe('ULTRON 2050 Complete UI Integration Test', () => {
   const apiIntercepts = () => {
+    // Catch-all first (later intercepts win): the fake session must never reach a real backend.
+    cy.intercept("**/api/v1/**", { statusCode: 200, body: {} });
     cy.intercept('GET', '**/api/v1/ambient/briefing*', {
       statusCode: 200,
       body: {
@@ -184,18 +186,22 @@ describe('ULTRON 2050 Complete UI Integration Test', () => {
 
     cy.intercept('GET', '**/api/v1/contacts*', {
       statusCode: 200,
-      body: {
-        contacts: [
-          {
-            id: 'contact-1',
-            name: 'Existing Contact',
-            email: 'existing@example.com',
-            relationship: 'friend',
-          },
-        ],
-        next_cursor: null,
-      },
+      // Same shape as the real API: a plain list.
+      body: [
+        {
+          id: 1,
+          user_id: 1,
+          name: 'Existing Contact',
+          primary_email: 'existing@example.com',
+          relationship: 'friend',
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+          dates: [],
+        },
+      ],
     }).as('getContacts');
+
+    cy.intercept('GET', '**/api/v1/contacts/upcoming*', { statusCode: 200, body: [] }).as('getUpcoming');
 
     cy.intercept('POST', '**/api/v1/contacts*', (req) => {
       req.reply({
@@ -230,7 +236,7 @@ describe('ULTRON 2050 Complete UI Integration Test', () => {
   });
 
   it('ULT-101: live backend health identifies ULTRON and login has no Maya/Kinkini/Jarvis leftovers', () => {
-    cy.request('http://127.0.0.1:8000/api/v1/health/live').then((res) => {
+    cy.request(`${Cypress.expose("backendUrl") || "http://127.0.0.1:8000"}/api/v1/health/live`).then((res) => {
       expect(res.status).to.eq(200);
       expect(res.body.status).to.eq('ok');
       expect(res.body.app).to.eq('ultron');
@@ -285,7 +291,7 @@ describe('ULTRON 2050 Complete UI Integration Test', () => {
 
     cy.contains('button', /Models & Priority/i).click();
     cy.wait('@getModels');
-    cy.contains('llama-3.3-70b-versatile').should('be.visible');
+    cy.contains('option', 'llama-3.3-70b-versatile').should('exist');
   });
 
   it('Settings Environment tab shows masked secrets with placeholder', () => {
@@ -411,7 +417,8 @@ describe('ULTRON 2050 Complete UI Integration Test', () => {
     cy.visit('/contacts');
 
     cy.wait('@getContacts');
-    cy.contains('All Contacts').should('be.visible');
+    cy.contains('All Contacts (1)').should('be.visible');
+    cy.contains('Existing Contact').should('be.visible');
   });
 
   it('Contacts page has add contact button', () => {

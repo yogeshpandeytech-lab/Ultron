@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     APP_DIR: Path = Path(__file__).resolve().parent
     ENVIRONMENT: str = "development"
     DEBUG: bool = True
+    # Print every SQL statement. Separate from DEBUG because it slows each query and floods the log.
+    SQL_ECHO: bool = False
     CORS_ORIGINS: list[str] = [
         "http://tauri.localhost",
         "https://tauri.localhost",
@@ -127,6 +129,8 @@ class Settings(BaseSettings):
 
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-120b"
+    # Small models used for Hinglish->English translation (comma separated), tried before the main chain.
+    TRANSLATION_GROQ_MODELS: str = "openai/gpt-oss-20b,qwen/qwen3.8-27b"
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-3-flash-preview"
     GEMINI_CACHE_TTL_SECONDS: int = 3600
@@ -250,6 +254,20 @@ class Settings(BaseSettings):
     
     # Legacy .NET backend settings (defaults to disabled for personal Jarvis)
     DOTNET_API_BASE_URL: str = ""
+
+    # Claude Code hand-off (claude.delegate). Claude only works inside these folders (";"-separated);
+    # empty means the user's Desktop folder.
+    OLLAMA_NUM_CTX: int = 16384
+
+    CLAUDE_CLI_PATH: str = ""
+    CLAUDE_ALLOWED_DIRS: str = ""
+    CLAUDE_MAX_TURNS: int = 15
+    # Most steps one ReAct task may take (opening apps, typing, searching, sending...).
+    REACT_MAX_STEPS: int = 14
+    # When a task gets stuck, search the web for how-to steps (sends the task text, minus emails/phones, to the search provider).
+    REACT_WEB_HELP: bool = True
+    CLAUDE_TIMEOUT_SECONDS: int = 900
+    CLAUDE_MODEL: str = ""
     DOTNET_API_KEY: str = ""
     DOTNET_API_TIMEOUT_SECONDS: float = 20.0
 

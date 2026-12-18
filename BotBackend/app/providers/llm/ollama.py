@@ -73,6 +73,8 @@ class OllamaLLM(LLMProvider):
             "keep_alive": self.keep_alive,
             "options": {
                 "num_predict": max_tokens,
+                # Ollama's default 2048-token window cuts ULTRON's ~8k-token planner prompt in half.
+                "num_ctx": int(getattr(settings, "OLLAMA_NUM_CTX", 16384) or 16384),
             },
         }
         http_timeout = float(self._explicit_timeout or 120)

@@ -146,9 +146,9 @@ class LocalFirstTTSProvider:
                     failure_reason = None
 
                 if entry.provider == "supertonic":
-                    from app.providers.speech.supertonic_tts_provider import SupertonicTTSProvider
+                    from app.providers.speech.supertonic_tts_provider import get_supertonic_provider
 
-                    st = SupertonicTTSProvider(model=entry.model or "supertonic-3")
+                    st = get_supertonic_provider(entry.model or "supertonic-3")
                     return await asyncio.wait_for(
                         st.generate_speech(text, language),
                         timeout=float(entry.timeout_seconds),

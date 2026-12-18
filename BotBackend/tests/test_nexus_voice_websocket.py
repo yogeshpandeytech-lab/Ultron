@@ -86,7 +86,7 @@ async def test_handle_audio_runs_stt_chat_tts_pipeline_and_sends_wav():
         )
 
         # STT called with audio
-        mock_stt.assert_awaited_once_with(b"sample_webm_bytes")
+        mock_stt.assert_awaited_once_with(b"sample_webm_bytes", filename="audio.webm")
 
         # Chat service called with transcribed query
         mock_chat_service.handle_message.assert_awaited_once_with(

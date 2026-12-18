@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import time
+from dataclasses import is_dataclass, replace
 from typing import Any
 from unittest.mock import Base as MockBase
 
@@ -16,8 +19,50 @@ from app.core.exceptions import ProviderError
 from app.core.fallback_notifier import emit_fallback_notice
 from app.providers.llm.factory import LLMFactory
 from app.services.model_router_service import ModelChainEntry, get_model_router_service
+from app.utils.llm_output import is_reasoning_leak, strip_reasoning
 
 logger = logging.getLogger(__name__)
+
+
+# Models that just said "quota used up" are skipped for a while instead of being retried on every request.
+_QUOTA_COOLDOWN: dict[str, float] = {}
+_DAILY_LIMIT_HINTS = ("per day", "(rpd)", "(tpd)", "exceeded your current quota", "quota exceeded", "insufficient_quota")
+_RATE_LIMIT_HINTS = ("429", "rate limit", "too many requests")
+_PER_MINUTE_HINTS = ("per minute", "(tpm)", "(itpm)", "(rpm)", "(otpm)")
+_RETRY_IN = re.compile(r"try again in (?:(\d+)m)?([\d.]+)s", re.IGNORECASE)
+# Longest wait for a per-minute limit before giving up on that model in this call.
+_MAX_MINUTE_WAIT = 65.0
+
+
+def _per_minute_wait(error: Exception) -> float | None:
+    """Seconds to wait when the model only hit a per-minute limit; None for any other error."""
+    text = str(error).lower()
+    if any(h in text for h in _DAILY_LIMIT_HINTS) or not any(h in text for h in _PER_MINUTE_HINTS):
+        return None
+    match = _RETRY_IN.search(text)
+    wait = (int(match.group(1) or 0) * 60 + float(match.group(2))) if match else 30.0
+    return min(max(wait, 1.0) + 1.0, _MAX_MINUTE_WAIT)
+
+
+def _note_quota_error(model_display: str, error: Exception) -> None:
+    text = str(error).lower()
+    if _per_minute_wait(error) is not None:
+        return  # handled by waiting and retrying the same model
+    if any(h in text for h in _DAILY_LIMIT_HINTS):
+        _QUOTA_COOLDOWN[model_display] = time.monotonic() + 15 * 60
+        logger.warning("%s has used up its quota; skipping it for 15 minutes", model_display)
+    elif any(h in text for h in _RATE_LIMIT_HINTS):
+        _QUOTA_COOLDOWN[model_display] = time.monotonic() + 60
+
+
+def _cooling_down(model_display: str) -> bool:
+    until = _QUOTA_COOLDOWN.get(model_display)
+    if until is None:
+        return False
+    if time.monotonic() >= until:
+        _QUOTA_COOLDOWN.pop(model_display, None)
+        return False
+    return True
 
 
 def _is_mock(obj: Any) -> bool:
@@ -78,19 +123,41 @@ class LLMOrchestrator:
             ]
         return entries, False
 
-    async def chat(self, *, pipeline: str = "chat", **kwargs) -> Any:
+    async def chat(self, *, pipeline: str = "chat", cloud_first: bool = False, **kwargs) -> Any:
         """
         Executes chat completion across the dynamic priority hierarchy for `pipeline`
         ('chat' or 'planner'), enforcing configured timeouts and emitting fallback notices.
         """
         entries, legacy_mode = self._resolve_chat_entries(pipeline)
         get_provider_mocked = _is_mock(LLMFactory.getLLMProviderName)
+        if not legacy_mode:
+            ready = [e for e in entries if not _cooling_down(_format_entry_name(e))]
+            entries = ready or entries  # if every model is cooling down, still try them
+            if cloud_first:
+                # Long public web text: the local model needs minutes on a CPU, so it goes last here.
+                entries = sorted(entries, key=lambda e: bool(getattr(e, "is_local", False)))
 
         last_error: Exception | None = None
         failed_model_name: str | None = None
         failure_reason: str | None = None
 
-        for entry in entries:
+        # Models that only hit a per-minute limit: retried once after the wait,
+        # before falling back to slow local models.
+        pending = list(entries)
+        waiting: list[tuple[float, ModelChainEntry]] = []
+        retried: set[str] = set()
+
+        while pending or waiting:
+            if pending and not (waiting and getattr(pending[0], "is_local", False)):
+                entry = pending.pop(0)
+            else:
+                waiting.sort(key=lambda item: item[0])
+                ready_at, entry = waiting.pop(0)
+                delay = ready_at - time.monotonic()
+                if delay > 0:
+                    logger.info("Waiting %.0fs for %s's per-minute limit to reset", delay, _format_entry_name(entry))
+                    await asyncio.sleep(delay)
+                retried.add(entry.id)
             provider_name = entry.provider
             model_display = entry.provider if legacy_mode else _format_entry_name(entry)
 
@@ -132,6 +199,14 @@ class LLMOrchestrator:
                 else:
                     response = await provider.chat(**kwargs)
 
+                reply_text = getattr(response, "text", None)
+                if is_dataclass(response) and isinstance(reply_text, str):
+                    cleaned_text = strip_reasoning(reply_text)
+                    if is_reasoning_leak(cleaned_text):
+                        raise ProviderError(f"{model_display} returned its internal reasoning instead of an answer")
+                    if cleaned_text and cleaned_text != reply_text:
+                        response = replace(response, text=cleaned_text)
+
                 logger.debug("Provider %s succeeded", model_display)
                 return response
 
@@ -149,6 +224,10 @@ class LLMOrchestrator:
 
             except ProviderError as e:
                 logger.warning("Provider %s failed with error: %s", model_display, e)
+                _note_quota_error(model_display, e)
+                minute_wait = None if legacy_mode else _per_minute_wait(e)
+                if minute_wait is not None and entry.id not in retried:
+                    waiting.append((time.monotonic() + minute_wait, entry))
                 last_error = e
                 failed_model_name = model_display
                 failure_reason = str(e)
@@ -193,6 +272,7 @@ class LLMOrchestrator:
         entries = router_svc.get_chain("vision")
         if not entries:
             raise ProviderError("No enabled providers configured for pipeline 'vision'.")
+        entries = [e for e in entries if not _cooling_down(_format_entry_name(e))] or entries
 
         needs_json = "json" in (system_prompt or "").lower() or "x_norm" in (query or "").lower()
         last_error: Exception | None = None
@@ -318,7 +398,9 @@ class LLMOrchestrator:
                 last_error = ProviderError(f"{model_display} timed out after {entry.timeout_seconds}s")
                 failed_model_name = model_display
                 failure_reason = str(last_error)
-                logger.warning("Vision provider %s timed out: %s", model_display, e)
+                logger.warning("Vision provider %s timed out; skipping it for 10 minutes", model_display)
+                # Waiting out the same slow model on every screen step would stall the whole task.
+                _QUOTA_COOLDOWN[model_display] = time.monotonic() + 10 * 60
                 continue
 
             except Exception as e:

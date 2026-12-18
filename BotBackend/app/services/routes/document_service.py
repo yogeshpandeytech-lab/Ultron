@@ -13,6 +13,7 @@ from app.services.pipeline.query_preprocessing_service import QueryLLMService
 from app.providers.embeddings.bge_m3 import BGEM3EmbeddingProvider
 from app.providers.vectorstores.qdrant_store import QdrantStore
 from app.providers.external.dotnet_document_client import DotNetDocumentClient
+from app.providers.external.local_document_records import DotNetWithLocalFallback, LocalDocumentRecords
 from app.config import settings
 
 from app.core.exceptions import ProviderError
@@ -34,7 +35,16 @@ class DocumentService:
         self._query_llm_service = query_llm_service or QueryLLMService()
         self._embedder = embedder or BGEM3EmbeddingProvider()
         self._vector_store = vector_store or QdrantStore()
-        self._dotnet_client = dotnet_client or DotNetDocumentClient()
+        self._local_only = dotnet_client is None and not settings.DOTNET_API_BASE_URL.strip()
+        if dotnet_client is None and self._local_only:
+            self._dotnet_client = LocalDocumentRecords(self._vector_store)
+        elif dotnet_client is None or isinstance(dotnet_client, DotNetDocumentClient):
+            # The real .NET server may be down: keep delete/restore working on the local store then.
+            self._dotnet_client = DotNetWithLocalFallback(
+                dotnet_client or DotNetDocumentClient(), LocalDocumentRecords(self._vector_store)
+            )
+        else:
+            self._dotnet_client = dotnet_client
 
     async def ingest_pdf_sync(self, filename: str, content: bytes, progress_callback=None):
         if progress_callback:
@@ -283,6 +293,8 @@ class DocumentService:
                 f"Qdrant soft-delete failed for doc_id={doc_id}: {e}. Document remains "
                 f"soft-deleted in SQL — call retry-delete to finish."
             )
+            if self._local_only:
+                raise ProviderError("The document could not be deleted from the local store. Please try again.") from e
             return {"status": "deleted", "doc_id": doc_id, "vector_store_synced": False, "deletion_confirmed": False}
 
         logger.info(f"Qdrant soft-delete complete for doc_id={doc_id}")
@@ -358,6 +370,8 @@ class DocumentService:
                 f"Qdrant restore failed for doc_id={doc_id}: {e}. Document remains "
                 f"restored in SQL — call retry-restore to finish."
             )
+            if self._local_only:
+                raise ProviderError("The document could not be restored in the local store. Please try again.") from e
             return {"status": "restored", "doc_id": doc_id, "vector_store_synced": False}
 
         logger.info(f"Qdrant restore complete for doc_id={doc_id}")

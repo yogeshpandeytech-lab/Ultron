@@ -12,6 +12,8 @@ from app.core.qdrant_client import get_qdrant_client, close_qdrant_client
 from app.providers.classifiers.emotion_detection import emotion_service
 from app.core.embedding_model import get_embedder
 from app.core.reranker_model import get_reranker
+from app.core.owner_privacy import load_denylist
+from app.core.windows_accept import keep_listening_after_failed_accept
 from app.providers.classifiers.abuse_detection import get_detoxify_model
 
 logger = logging.getLogger(__name__)
@@ -24,6 +26,8 @@ _background_tasks: set[asyncio.Task] = set()
 async def lifespan(app: FastAPI):
     # Startup: warm clients, load models into memory off the request path
     logger.info("Initializing services during application startup...")
+    keep_listening_after_failed_accept()
+    await load_denylist()
 
     # Startup security check: Enforce loopback binding unless ALLOW_LAN_BIND=true
     bind_host = None

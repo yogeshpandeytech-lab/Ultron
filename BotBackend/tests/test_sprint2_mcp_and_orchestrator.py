@@ -361,6 +361,7 @@ async def test_react_loop_self_reflection_pivot_and_macro_recording(tmp_path: Pa
     llm_calls = iter([
         json.dumps({"thought": "Click Save button", "strategy": "win32_uia", "action": "input.mouse_click", "parameters": {"x": 100, "y": 200}, "done": False}),
         json.dumps({"thought": "Retry Save button", "strategy": "win32_uia", "action": "input.mouse_click", "parameters": {"x": 100, "y": 200}, "done": False}),
+        json.dumps({"thought": "Save with code", "strategy": "code_agent", "action": "code.exec", "parameters": {"language": "python", "code": "print('saved')"}, "done": False}),
         json.dumps({"thought": "Done", "strategy": "code_agent", "done": True, "final_answer": "Saved via fallback CodeAgent."}),
     ])
 

@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import httpx
 
+from app.config import settings
 from app.core.security import mask_secrets
 
 logger = logging.getLogger(__name__)
@@ -234,6 +235,10 @@ def _parse_rss_results(xml_text: str, *, default_source: str, limit: int = 8) ->
     return items
 
 
+async def _no_ai_search() -> tuple[str, list[dict[str, str]]]:
+    return "", []
+
+
 class WebSearchProvider:
     """
     Zero-key multi-source live web search provider.
@@ -244,6 +249,9 @@ class WebSearchProvider:
     DDG_HTML_URL = "https://html.duckduckgo.com/html/"
     GNEWS_RSS_URL = "https://news.google.com/rss/search"
     BING_RSS_URL = "https://www.bing.com/search"
+    GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
+    # Each model has its own daily limit, so the second one covers for the first.
+    GROQ_SEARCH_MODELS = ("openai/gpt-oss-20b", "openai/gpt-oss-120b")
     HN_SEARCH_URL = "https://hn.algolia.com/api/v1/search"
     WIKI_SEARCH_URL = "https://en.wikipedia.org/w/api.php"
     USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -400,12 +408,66 @@ class WebSearchProvider:
             logger.debug("Wikipedia search skipped: %s", exc)
         return []
 
+    async def _fetch_groq_search(self, clean_query: str) -> tuple[str, list[dict[str, str]]]:
+        for model in self.GROQ_SEARCH_MODELS:
+            answer, items = await self._groq_search_with(model, clean_query)
+            if answer or items:
+                return answer, items
+        return "", []
+
+    async def _groq_search_with(self, model: str, clean_query: str) -> tuple[str, list[dict[str, str]]]:
+        """Answer and sources from Groq's hosted web search. Empty when no key is set or the call fails."""
+        api_key = (settings.GROQ_API_KEY or "").strip()
+        if not api_key:
+            return "", []
+        try:
+            async with httpx.AsyncClient(timeout=18.0) as client:
+                resp = await client.post(
+                    self.GROQ_CHAT_URL,
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json={
+                        "model": model,
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": f"Search the web and answer briefly (at most 6 short lines, no tables): {clean_query}",
+                            }
+                        ],
+                        "tools": [{"type": "browser_search"}],
+                        "tool_choice": "required",
+                        "reasoning_effort": "low",
+                        "max_completion_tokens": 2000,
+                    },
+                )
+                resp.raise_for_status()
+                message = resp.json()["choices"][0]["message"]
+        except Exception as exc:
+            code = getattr(getattr(exc, "response", None), "status_code", "")
+            logger.info("Groq web search with %s skipped: %s %s", model, type(exc).__name__, code)
+            return "", []
+
+        answer = re.sub(r"\s*【[^】]*】", "", str(message.get("content") or "")).strip()
+        items: list[dict[str, str]] = []
+        for tool in message.get("executed_tools") or []:
+            for row in ((tool.get("search_results") or {}).get("results") or []):
+                url = str(row.get("url") or "").strip()
+                title = _strip_html_tags(str(row.get("title") or "")).strip()
+                if title and url.startswith(("http://", "https://")):
+                    items.append({
+                        "title": title,
+                        "snippet": _strip_html_tags(str(row.get("content") or title))[:300],
+                        "url": url,
+                        "source": urlparse(url).netloc or "Web",
+                    })
+        return answer, items
+
     async def search(
         self,
         query: str,
         *,
         limit: int = 6,
         media_type: str = "all",
+        use_ai: bool = True,
     ) -> dict[str, Any]:
         """
         Executes a multi-source web search across Bing Web RSS, Google News RSS,
@@ -438,7 +500,8 @@ class WebSearchProvider:
         core_query = " ".join(core_terms[:5]) if core_terms else clean_query
 
         async with httpx.AsyncClient(headers=headers, timeout=10.0, follow_redirects=True) as client:
-            (ddg_inst, ddg_html, bing_items, gnews_items, hn_items, wiki_items) = await asyncio.gather(
+            (ai_search, ddg_inst, ddg_html, bing_items, gnews_items, hn_items, wiki_items) = await asyncio.gather(
+                self._fetch_groq_search(clean_query) if use_ai else _no_ai_search(),
                 self._fetch_ddg_instant(client, clean_query),
                 self._fetch_ddg_html(client, clean_query, target_limit),
                 self._fetch_bing_rss(client, clean_query, target_limit),
@@ -448,8 +511,8 @@ class WebSearchProvider:
             )
 
             inst_summary, inst_images, inst_links = ddg_inst
-            if inst_summary:
-                summary = inst_summary
+            ai_answer, ai_items = ai_search
+            summary = ai_answer or inst_summary
             images.extend(inst_images)
 
             # Merge organic sources (DDG -> Google News -> HN -> Wiki -> Bing RSS) and rank by query relevance
@@ -469,6 +532,9 @@ class WebSearchProvider:
             if has_relevant:
                 scored_candidates = [t for t in scored_candidates if t[0] > 0]
                 scored_candidates.sort(key=lambda t: (-t[0], t[1]))
+
+            # Pages the answer was based on come first, whatever their keyword score.
+            scored_candidates = [(0, 0, item) for item in ai_items] + scored_candidates
 
             seen_urls: set[str] = set()
             seen_titles: set[str] = set()
@@ -536,6 +602,7 @@ class WebSearchProvider:
 
         return {
             "query": clean_query,
+            "answered": bool(ai_answer),
             "summary": summary or f"No live web sources were reachable for '{clean_query}'. Check internet access and try again.",
             "results": results[:max(limit, 8)],
             "media": {
@@ -546,7 +613,7 @@ class WebSearchProvider:
             },
         }
 
-    async def fetch_page(self, url: str, *, max_redirects: int = 3) -> dict[str, Any]:
+    async def fetch_page(self, url: str, *, max_redirects: int = 3, max_chars: int = 4000) -> dict[str, Any]:
         """
         Fetches and extracts clean readable text from a public web page with strict SSRF defenses:
         - Validates target IP against private/loopback/cloud-metadata ranges
@@ -598,15 +665,21 @@ class WebSearchProvider:
                         text_body = raw_bytes.decode("utf-8", errors="replace")
 
                     # 5. Strip scripts, styles, and tags
-                    text = re.sub(r"<(script|style).*?>.*?</\1>", "", text_body, flags=re.DOTALL | re.IGNORECASE)
-                    clean_text = re.sub(r"<[^>]+>", " ", text)
+                    text = re.sub(r"<!--.*?-->", " ", text_body, flags=re.DOTALL)
+                    text = re.sub(
+                        r"<(script|style|noscript|svg|nav|header|footer|aside)\b.*?(?:</\1>|\Z)",
+                        " ",
+                        text,
+                        flags=re.DOTALL | re.IGNORECASE,
+                    )
+                    clean_text = unescape(re.sub(r"<[^>]+>", " ", text))
                     clean_text = " ".join(clean_text.split())
 
                     parsed = urlparse(current_url)
                     return {
                         "url": current_url,
                         "title": parsed.netloc,
-                        "content": clean_text[:4000],  # Return up to 4000 characters
+                        "content": clean_text[:max_chars],
                     }
         except httpx.TimeoutException as exc:
             return {"url": current_url, "error": f"Request timeout: {exc}"}

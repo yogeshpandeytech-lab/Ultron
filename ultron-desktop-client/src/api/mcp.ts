@@ -329,12 +329,14 @@ export function normalizeMacroRecord(raw: unknown): MacroRecord {
       : outer;
   return {
     id: String(obj.id ?? obj.macro_id ?? ""),
-    name: String(obj.name ?? "Untitled Macro"),
-    goal: String(obj.goal ?? ""),
-    steps: Array.isArray(obj.steps) ? (obj.steps as MacroStep[]) : [],
+    // The backend stores a macro as a workflow: intent_trigger / description / segments_template.
+    name: String(obj.name ?? obj.intent_trigger ?? "Untitled Macro"),
+    goal: String(obj.goal ?? obj.description ?? ""),
+    steps: (Array.isArray(obj.steps) ? obj.steps : Array.isArray(obj.segments_template) ? obj.segments_template : []) as MacroStep[],
     created_at: typeof obj.created_at === "string" ? obj.created_at : undefined,
     updated_at: typeof obj.updated_at === "string" ? obj.updated_at : undefined,
-    run_count: typeof obj.run_count === "number" ? obj.run_count : undefined,
+    run_count:
+      typeof obj.run_count === "number" ? obj.run_count : typeof obj.execution_count === "number" ? obj.execution_count : undefined,
   };
 }
 
@@ -344,7 +346,11 @@ export function normalizeMacrosResponse(raw: unknown): MacroRecord[] {
   }
   const obj = (raw ?? {}) as Record<string, unknown>;
   const list = Array.isArray(obj.macros) ? obj.macros : Array.isArray(obj.items) ? obj.items : [];
-  return list.map(normalizeMacroRecord).filter((m) => m.id.length > 0 || m.goal.length > 0);
+  return list
+    // Built-in workflows need a question to work on, so they cannot be replayed or deleted as saved macros.
+    .filter((m) => (m as { owner_id?: unknown } | null)?.owner_id !== "system")
+    .map(normalizeMacroRecord)
+    .filter((m) => m.id.length > 0 || m.goal.length > 0);
 }
 
 export function canSaveTaskAsMacro(status: string, goal: string, steps: unknown[]): boolean {

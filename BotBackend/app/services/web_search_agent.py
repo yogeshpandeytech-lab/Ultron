@@ -56,6 +56,12 @@ class LiveWebSearchAgent:
         """
         # Mask secrets on query before any network activity
         clean_input, _ = mask_secrets(str(query or "").strip())
+        if depth == "deep":
+            from app.services.deep_research import deep_search
+
+            found = await deep_search(self.provider, self.decompose_query(clean_input)[0], max_sources=max(max_sources, 6))
+            found["spoken_summary"] = self._prepare_spoken_summary(found.get("body") or found["answer"])
+            return found
         sub_queries = self.decompose_query(clean_input)
         primary_query = sub_queries[0] if sub_queries else clean_input
 
@@ -87,9 +93,9 @@ class LiveWebSearchAgent:
 
             top_results = results[:max_sources]
 
-            # 2. Asynchronously harvest top pages if deep mode or snippet is short
+            # 2. Asynchronously harvest top pages if the snippets are short
             page_tasks = []
-            if depth == "deep" or all(len(r.get("snippet", "")) < 80 for r in top_results):
+            if all(len(r.get("snippet", "")) < 80 for r in top_results):
                 for res in top_results[:2]:
                     url = res.get("url")
                     if url and url.startswith(("http://", "https://")):
@@ -156,6 +162,7 @@ class LiveWebSearchAgent:
             return {
                 "query": primary_query,
                 "answer": answer,
+                "summary": combined_body,
                 "body": combined_body,
                 "spoken_summary": spoken,
                 "sources": sources,

@@ -114,8 +114,13 @@ async def _check_database() -> None:
 
 
 async def _check_qdrant() -> None:
+    if not settings.QDRANT_URL.strip():
+        # Embedded mode holds a file lock, so probe through the shared client.
+        from app.core.qdrant_client import get_qdrant_client
+        await get_qdrant_client().get_collections()
+        return
     from qdrant_client import AsyncQdrantClient
-    c = AsyncQdrantClient(url=settings.QDRANT_URL)
+    c = AsyncQdrantClient(url=settings.QDRANT_URL, api_key=settings.QDRANT_API_KEY or None)
     try:
         await c.get_collections()
     finally:

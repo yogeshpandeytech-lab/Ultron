@@ -72,5 +72,36 @@ console.log("Running executor unit tests in tests/executor.test.mjs...");
   console.log("PASS: resetExecutionAbort restores normal command execution");
 }
 
+// Test 4: actions that run through the shell are built from data, never from raw text
+{
+  const { buildFileCommand, buildVolumeCommand, parseKeyPress } = await import("../src/desktop/executor.ts");
+
+  const note = "del everything, shutdown 'now' दूध";
+  const b64 = Buffer.from(note, "utf8").toString("base64");
+  const append = buildFileCommand("file.write", { path: "Desktop/a.txt", content: note, append: true });
+  assert.ok(append.includes(b64) && append.includes("ReadAllText"), "append must keep the existing text");
+  assert.ok(!append.includes("del everything"), "note text must not reach the shell filter");
+  assert.ok(!buildFileCommand("file.write", { path: "Desktop/a.txt", content: note }).includes("ReadAllText"));
+  console.log("PASS: file.write honours append and encodes its text");
+
+  const { homePathPrelude } = await import("../src/desktop/executor.ts");
+  const deskB64 = Buffer.from("Desktop\\oj_test.txt", "utf8").toString("base64");
+  for (const home of ["C:\\Users\\%USERNAME%\\", "%USERPROFILE%\\", "$env:USERPROFILE\\", "~\\"]) {
+    assert.ok(homePathPrelude(home + "Desktop\\oj_test.txt").includes(deskB64), `home form ${home} must resolve`);
+  }
+  console.log("PASS: home folder variables resolve inside the user folder");
+
+  assert.match(buildVolumeCommand({ level: 50 }), /Level=50;/);
+  assert.match(buildVolumeCommand({ action: "mute" }), /Mute=\$true/);
+  assert.throws(() => buildVolumeCommand({ action: "set" }), /level is missing/);
+  console.log("PASS: system.volume sets an exact level and never guesses");
+
+  assert.deepStrictEqual(parseKeyPress({ key: "Ctrl+Shift+T" }), { key: "t", modifiers: ["ctrl", "shift"] });
+  assert.deepStrictEqual(parseKeyPress({ key: "=", modifiers: ["ctrl"] }), { key: "=", modifiers: ["ctrl"] });
+  assert.deepStrictEqual(parseKeyPress({ key: "Ctrl++" }), { key: "=", modifiers: ["ctrl"] });
+  assert.throws(() => parseKeyPress({ key: "banana" }), /Unknown key/);
+  console.log("PASS: key combinations are parsed and unknown keys are rejected");
+}
+
 console.log("All executor unit tests passed successfully!");
 

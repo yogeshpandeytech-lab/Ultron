@@ -1,4 +1,4 @@
-import { isTauri, tauriInvoke } from "../lib/tauri.ts";
+import { isTauri, openExternal, tauriInvoke } from "../lib/tauri.ts";
 import { ensureFrameUnderLimit } from "../lib/remoteViewing.ts";
 import { finishScan, getPrivacySettings, runScanLight, runScanRaw, type AllowlistEntry, type UiElement, type UiScan } from "./uiScan.ts";
 
@@ -221,6 +221,28 @@ export async function captureFrame(withUi = true): Promise<Frame> {
 
 export const psq = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
+/**
+ * User text as a PowerShell expression. Base64 keeps Hindi and quotes intact, and stops words such as
+ * "del " or "shutdown" inside a note from tripping the shell command filter.
+ */
+export function psText(s: string): string {
+  let bin = "";
+  for (const b of new TextEncoder().encode(s)) bin += String.fromCharCode(b);
+  return `([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${btoa(bin)}')))`;
+}
+
+/** PowerShell writes the legacy code page by default, which garbles Hindi output. */
+const UTF8_OUT = "[Console]::OutputEncoding=[Text.Encoding]::UTF8;";
+
+async function runShell(command: string): Promise<string | null> {
+  try {
+    return await tauriInvoke<string>("safe_shell_exec", { command: UTF8_OUT + command });
+  } catch (e) {
+    // Keep the message; drop PowerShell's "At line:1 char:404 ..." trace.
+    throw new Error(errText(e).replace(/^Execution failed:\s*/, "").split(/\r?\nAt line/)[0].trim());
+  }
+}
+
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const pick = (p: Record<string, unknown>, ...keys: string[]): string => {
   for (const k of keys) if (str(p[k]).trim()) return str(p[k]).trim();
@@ -229,9 +251,12 @@ const pick = (p: Record<string, unknown>, ...keys: string[]): string => {
 
 /** Resolves a user path and refuses anything outside the user's profile folder. */
 export function homePathPrelude(path: string): string {
-  const rel = path.replace(/^%USERPROFILE%[\\/]?/i, "").replace(/^~[\\/]?/, "");
+  // Planners also write the home folder as C:\Users\%USERNAME%, %HOMEDRIVE%%HOMEPATH% or $env:USERPROFILE.
+  const rel = path
+    .replace(/^(?:%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%|\$env:USERPROFILE|[a-z]:[\\/]users[\\/]%USERNAME%)[\\/]?/i, "")
+    .replace(/^~[\\/]?/, "");
   return (
-    `$h=$env:USERPROFILE;$p=[System.IO.Path]::GetFullPath([System.IO.Path]::Combine($h,${psq(rel)}));` +
+    `$h=$env:USERPROFILE.TrimEnd('\\')+'\\';$p=[System.IO.Path]::GetFullPath([System.IO.Path]::Combine($h,${psText(rel)}));` +
     `if(-not $p.StartsWith($h,[System.StringComparison]::OrdinalIgnoreCase)){throw 'Path must be inside your user folder'}`
   );
 }
@@ -249,11 +274,14 @@ export function buildFileCommand(action: string, p: Record<string, unknown>): st
     case "file.create":
     case "file.write": {
       if (content.length > MAX_FILE_CHARS) throw new Error(`Content too large (max ${MAX_FILE_CHARS} characters)`);
+      if (action === "file.write" && p.append === true) {
+        return `${pre};$t='';if([System.IO.File]::Exists($p)){$t=[System.IO.File]::ReadAllText($p)};if($t -and -not $t.EndsWith([string][char]10)){$t+=[string][char]13+[char]10};[void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($p));[System.IO.File]::WriteAllText($p,$t+${psText(content)});'Added to '+$p`;
+      }
       const exists =
         action === "file.create"
           ? "if([System.IO.File]::Exists($p)){throw 'File already exists'}"
           : "if(-not [System.IO.File]::Exists($p)){throw 'File not found'}";
-      return `${pre};${exists};[void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($p));[System.IO.File]::WriteAllText($p,${psq(content)});'Saved '+$p`;
+      return `${pre};${exists};[void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($p));[System.IO.File]::WriteAllText($p,${psText(content)});'Saved '+$p`;
     }
     case "file.delete":
       return `${pre};if(-not [System.IO.File]::Exists($p)){throw 'File not found'};[System.IO.File]::Delete($p);'Removed '+$p`;
@@ -267,6 +295,107 @@ export function buildCloseAppCommand(p: Record<string, unknown>): string {
   const name = raw.replace(/\.exe$/i, "");
   if (!/^[\w .-]{1,60}$/.test(name)) throw new Error("Invalid application name");
   return `Stop-Process -Name ${psq(name)} -ErrorAction Stop;'Closed '+${psq(name)}`;
+}
+
+/** Windows Core Audio: reads and sets the exact level and mute state (volume keys can only step and toggle). */
+const AUDIO_TYPE = `Add-Type -TypeDefinition @'
+using System;using System.Runtime.InteropServices;
+[Guid("5CDF2C82-841E-4546-9722-0CF74078229A"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]interface IUltronVol{int a();int b();int c();int d();int SetLevel(float f,Guid g);int e();int GetLevel(out float f);int h();int i();int j();int k();int SetMute([MarshalAs(UnmanagedType.Bool)]bool m,Guid g);int GetMute(out bool m);}
+[Guid("D666063F-1587-4E43-81F1-B948E807363F"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]interface IUltronDev{int Activate(ref Guid id,int c,int p,out IUltronVol v);}
+[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]interface IUltronEnum{int x();int GetDefault(int f,int r,out IUltronDev d);}
+[ComImport,Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]class UltronEnum{}
+public static class UltronAudio{
+static IUltronVol V(){IUltronDev d;((IUltronEnum)new UltronEnum()).GetDefault(0,1,out d);if(d==null)throw new Exception("No speaker found");Guid g=typeof(IUltronVol).GUID;IUltronVol v;d.Activate(ref g,23,0,out v);return v;}
+public static int Level{get{float f;V().GetLevel(out f);return (int)Math.Round(f*100);}set{V().SetLevel(Math.Max(0,Math.Min(100,value))/100f,Guid.Empty);}}
+public static bool Mute{get{bool m;V().GetMute(out m);return m;}set{V().SetMute(value,Guid.Empty);}}}
+'@
+`;
+const VOLUME_STEP = 10;
+
+export function buildVolumeCommand(p: Record<string, unknown>): string {
+  const level = p.level === undefined || p.level === null || p.level === "" ? NaN : Number(p.level);
+  const action = str(p.action).toLowerCase() || (Number.isFinite(level) ? "set" : "toggle_mute");
+  const report = "'Volume is '+[UltronAudio]::Level+'%'+$(if([UltronAudio]::Mute){' (muted)'}else{''})";
+  const steps: Record<string, string> = {
+    up: `[UltronAudio]::Level+=${VOLUME_STEP};[UltronAudio]::Mute=$false;`,
+    down: `[UltronAudio]::Level-=${VOLUME_STEP};`,
+    mute: "[UltronAudio]::Mute=$true;",
+    unmute: "[UltronAudio]::Mute=$false;",
+    toggle_mute: "[UltronAudio]::Mute=-not [UltronAudio]::Mute;",
+  };
+  if (action === "set") {
+    if (!Number.isFinite(level)) throw new Error("Volume level is missing");
+    const pct = Math.max(0, Math.min(100, Math.round(level)));
+    return `${AUDIO_TYPE}[UltronAudio]::Level=${pct};[UltronAudio]::Mute=$false;${report}`;
+  }
+  if (!steps[action]) throw new Error(`Unknown volume action: ${action}`);
+  return `${AUDIO_TYPE}${steps[action]}${report}`;
+}
+
+const MODIFIER_ALIASES: Record<string, string> = {
+  ctrl: "ctrl", control: "ctrl", alt: "alt", option: "alt", shift: "shift", win: "win", windows: "win", meta: "win", super: "win", cmd: "win",
+};
+const KEY_ALIASES: Record<string, string> = {
+  return: "enter", esc: "escape", del: "delete", spacebar: "space", pgup: "pageup", pgdn: "pagedown", "page up": "pageup", "page down": "pagedown",
+  arrowup: "up", arrowdown: "down", arrowleft: "left", arrowright: "right", plus: "=", minus: "-",
+};
+const NATIVE_KEY = /^(?:enter|tab|escape|backspace|space|delete|up|down|left|right|home|end|pageup|pagedown|f(?:[1-9]|1[0-2])|[a-z0-9])$/;
+
+/** Accepts both {key:"t", modifiers:["ctrl"]} and {key:"Ctrl+T"}; rejects keys the desktop cannot press. */
+export function parseKeyPress(p: Record<string, unknown>): { key: string; modifiers: string[] } {
+  const raw = pick(p, "key").trim();
+  const parts = raw.length > 1 ? raw.split("+").map((s) => s.trim().toLowerCase()) : [raw.toLowerCase()];
+  // "Ctrl++" splits into empty parts at the end: the key itself is "+".
+  if (parts.length > 1 && parts[parts.length - 1] === "") parts.splice(-2, 2, "=");
+  const last = parts.pop() ?? "";
+  const given = Array.isArray(p.modifiers) ? p.modifiers.map((m) => str(m).trim().toLowerCase()) : [];
+  const modifiers: string[] = [];
+  for (const name of [...given, ...parts]) {
+    const mod = MODIFIER_ALIASES[name];
+    if (!mod) throw new Error(`Unknown key: ${name || raw}`);
+    if (!modifiers.includes(mod)) modifiers.push(mod);
+  }
+  let key = KEY_ALIASES[last] ?? last;
+  if (key === "+") key = "=";
+  if (!NATIVE_KEY.test(key) && key !== "=" && key !== "-") throw new Error(`Unknown key: ${raw}`);
+  return { key, modifiers };
+}
+
+const BATTERY_COMMAND =
+  "$b=Get-CimInstance Win32_Battery|Select-Object -First 1;" +
+  "if($b){'Battery '+$b.EstimatedChargeRemaining+'%, '+$(if($b.BatteryStatus -eq 1){'on battery'}else{'plugged in'})}else{'No battery found on this PC'}";
+
+const DISK_COMMAND =
+  "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3'|ForEach-Object{$_.DeviceID+' '+[math]::Round($_.FreeSpace/1GB,1)+' GB free of '+[math]::Round($_.Size/1GB,1)+' GB'}";
+
+interface SystemInfo {
+  hostname: string;
+  cpuName: string;
+  cpuUsage: number;
+  logicalCores: number;
+  memoryUsedBytes: number;
+  memoryTotalBytes: number;
+  uptimeSeconds: number;
+}
+
+async function readSystemInfo(): Promise<string> {
+  const [info, disks, battery] = await Promise.all([
+    tauriInvoke<SystemInfo>("system_info"),
+    runShell(DISK_COMMAND).catch(() => ""),
+    runShell(BATTERY_COMMAND).catch(() => ""),
+  ]);
+  const gb = (n: number) => (n / 1024 ** 3).toFixed(1);
+  const lines: string[] = [];
+  if (info) {
+    lines.push(
+      `CPU: ${info.cpuName}, ${info.logicalCores} cores, ${info.cpuUsage.toFixed(0)}% in use`,
+      `RAM: ${gb(info.memoryTotalBytes - info.memoryUsedBytes)} GB free of ${gb(info.memoryTotalBytes)} GB`,
+      `Uptime: ${(info.uptimeSeconds / 3600).toFixed(1)} hours`,
+    );
+  }
+  if (disks) lines.push(`Disks: ${disks.split(/\r?\n/).join("; ")}`);
+  if (battery) lines.push(battery);
+  return lines.join("\n");
 }
 
 /** How long to let the UI settle after an action before taking the verification screenshot. */
@@ -285,16 +414,48 @@ async function dispatch(action: string, parameters: Record<string, unknown>): Pr
       return { status: "success", action, width: f.physical_width, height: f.physical_height, ui_elements: f.ui_elements.length, foreground: f.foreground };
     }
     case "system.info":
-      return { status: "success", action, output: await tauriInvoke<unknown>("system_info") };
+      return { status: "success", action, output: await readSystemInfo() };
+    case "system.battery":
+      return { status: "success", action, output: await runShell(BATTERY_COMMAND) };
+    case "system.volume":
+      return { status: "success", action, output: await runShell(buildVolumeCommand(parameters)) };
+    case "input.key_press": {
+      const { key, modifiers } = parseKeyPress(parameters);
+      if (key !== "=" && key !== "-") {
+        return tauriInvoke<unknown>("execute_desktop_action", { action, parameters: { key, modifiers } });
+      }
+      // The native key table has no "=" or "-", so the zoom shortcuts go through SendKeys.
+      if (modifiers.includes("win")) throw new Error(`Unknown key: Win+${key}`);
+      const prefix = modifiers.map((m) => ({ ctrl: "^", alt: "%", shift: "+" })[m]).join("");
+      await runShell(`(New-Object -ComObject WScript.Shell).SendKeys('${prefix}${key}')`);
+      return { status: "success", action, output: `Pressed ${[...modifiers, key].join("+")}` };
+    }
+    case "clipboard.get": {
+      const text = await runShell("Get-Clipboard -Raw");
+      return { status: "success", action, output: text || "The clipboard has no text." };
+    }
+    case "clipboard.set": {
+      const text = str(parameters.text ?? parameters.content);
+      if (!text) throw new Error("Missing 'text' for clipboard.set");
+      await runShell(`Set-Clipboard -Value ${psText(text)}`);
+      return { status: "success", action, output: "Copied to clipboard" };
+    }
+    case "browser.open_url": {
+      // The opener plugin gets the URL whole; `cmd /C start` would cut it at the first "&".
+      const url = pick(parameters, "url");
+      if (!/^https?:\/\//i.test(url)) throw new Error("Only HTTP/HTTPS URLs are allowed");
+      await openExternal(url);
+      return { status: "success", action, output: `Opened ${url}` };
+    }
     case "app.close": {
-      const out = await tauriInvoke<string>("safe_shell_exec", { command: buildCloseAppCommand(parameters) });
+      const out = await runShell(buildCloseAppCommand(parameters));
       return { status: "success", action, output: out };
     }
     case "file.read":
     case "file.create":
     case "file.write":
     case "file.delete": {
-      const out = await tauriInvoke<string>("safe_shell_exec", { command: buildFileCommand(action, parameters) });
+      const out = await runShell(buildFileCommand(action, parameters));
       return { status: "success", action, output: out };
     }
     default:

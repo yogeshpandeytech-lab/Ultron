@@ -8,6 +8,7 @@ from app.prompts.nexus_control import (
 )
 
 from app.nexus.domain.actions import NexusAction
+from app.utils.llm_output import extract_json_object
 
 from .registry import NexusCommandRegistry
 
@@ -68,9 +69,15 @@ class NexusPlanner:
             user_query,
         )
 
-        data = self._parse_json(
-            raw_response
-        )
+        try:
+            data = self._parse_json(raw_response)
+        except NexusPlannerError:
+            # One malformed reply should not fail the whole task: ask once more.
+            raw_response = await self.llm_generate(
+                system_prompt,
+                f"{user_query}\n\nNote: Reply with the JSON object only. No explanation, no reasoning.",
+            )
+            data = self._parse_json(raw_response)
 
         action_name = data.get(
             "action"
@@ -213,30 +220,11 @@ class NexusPlanner:
         except json.JSONDecodeError:
             pass
 
-        # Try extracting the first JSON object.
-        start = text.find("{")
-        end = text.rfind("}")
-
-        if start == -1 or end == -1:
+        # Otherwise find the plan object inside any surrounding prose.
+        result = extract_json_object(text, required_key="action")
+        if result is None:
             raise NexusPlannerError(
                 "LLM did not return valid JSON"
-            )
-
-        candidate = text[
-            start : end + 1
-        ]
-
-        try:
-            result = json.loads(candidate)
-
-        except json.JSONDecodeError as exc:
-            raise NexusPlannerError(
-                "Unable to parse planner JSON"
-            ) from exc
-
-        if not isinstance(result, dict):
-            raise NexusPlannerError(
-                "Planner output must be a JSON object"
             )
 
         return result

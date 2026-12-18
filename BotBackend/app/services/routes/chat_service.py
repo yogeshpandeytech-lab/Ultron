@@ -43,6 +43,7 @@ from app.persona import (
     is_safe_word_triggered,
     route_mood_from_emotion,
 )
+from app.utils.text_checks import is_plain_calculation, solve_calculation
 
 logger = logging.getLogger(__name__)
 
@@ -206,6 +207,12 @@ class ChatService:
                 skip_summarize=True,
             )
             return memory_response
+
+        # A plain sum is worked out here: exact, instant, and needs no model.
+        sum_answer = None if image_base64 else solve_calculation(query)
+        if sum_answer:
+            self._dispatch_background_persist(memory_key, user_id, query, sum_answer, skip_summarize=True)
+            return TurnResponse(masking_note=masking_note, query=query, translated_query=query, answer=sum_answer)
 
         # ----------------------------------------------------
         # THE EYES: Vision Screen Observation Processing
@@ -419,7 +426,7 @@ class ChatService:
             if not is_conversational_fast:
                 # Rewrite / Decompose query for retrieval
                 await self._emit_status(status_callback, "query_rewrite", "Refining search phrases for maximum precision.")
-                rewritten_query = await self._rewrite_query(trans_query, history)
+                rewritten_query = self._sanitize_rewrite(await self._rewrite_query(trans_query, history), trans_query)
 
                 if wants_web_search:
                     await emit_pipeline_stage(
@@ -490,8 +497,8 @@ class ChatService:
                         logger.error(f"Retrieval failed for visitor={user_id}: {e}")
                         retrieved_chunks = []
 
-                    # Fallback to web search if no local chunks were found
-                    if not retrieved_chunks:
+                    # Fallback to web search if no local chunks were found (a sum needs no sources)
+                    if not retrieved_chunks and not is_plain_calculation(trans_query):
                         try:
                             await self._emit_status(status_callback, "web_search", "No local documents found. Searching the live web.")
                             search_res = await self.web_search.search(trans_query)
@@ -524,7 +531,7 @@ class ChatService:
                     await self._emit_status(status_callback, "reranking", "Evaluating the most relevant information.")
                     try:
                         reranked_chunks = await self.reranker.rerank(
-                            query=rewritten_query,
+                            query=" ".join(rewritten_query) if isinstance(rewritten_query, list) else rewritten_query,
                             chunks=retrieved_chunks,
                             top_k=settings.RERANKER_TOP_K_LIMIT
                         )
@@ -747,6 +754,13 @@ class ChatService:
             logger.warning("Rewrite output parsed but had invalid contents (type=%s)", type(parsed).__name__)
             return [fallback]
 
+        if text.startswith("{"):  # an object was not asked for, and raw JSON is not a search phrase
+            logger.warning("Rewrite output is a JSON object, using fallback query")
+            return [fallback]
+        # Plain text is fine when it is one search phrase; a paragraph is the model explaining itself.
+        if "\n" in text or len(text) > max(200, 2 * len(fallback)):
+            logger.warning("Rewrite output is prose, not a search phrase (length=%d)", len(text))
+            return [fallback]
         return [text]
 
     def _get_top_n_chunks(self, reranked_chunks: list, n: int = 2) -> list:

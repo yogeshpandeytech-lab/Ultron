@@ -863,7 +863,7 @@ class EnvManager:
             return [p.strip() for p in text.split(",") if p.strip()]
         return raw_str
 
-    def _write_env_atomic(self, updated_pairs: dict[str, str]) -> None:
+    def _write_env_atomic(self, updated_pairs: dict[str, str], remove_keys: set[str] | None = None) -> None:
         """Create .env.bak if .env exists, then atomically write updated .env preserving comments/order."""
         self.env_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -902,6 +902,8 @@ class EnvManager:
                 new_lines.append(line)
                 continue
             k, _ = parsed
+            if remove_keys and k in remove_keys:
+                continue
             if k in remaining:
                 serialized = _serialize_env_value(remaining.pop(k))
                 new_lines.append(f"{k}={serialized}")
@@ -967,11 +969,15 @@ class EnvManager:
         updates: dict[str, Any] | None = None,
         custom_vars: dict[str, Any] | None = None,
         clear_keys: list[str] | None = None,
+        delete_keys: list[str] | None = None,
         reload_models: bool = True,
     ) -> dict[str, Any]:
         """Validate, backup, atomically persist, and hot-reload environment settings."""
         with self._lock:
             existing_env = _parse_env_file(self.env_path)
+            if delete_keys:
+                self._delete_custom_keys(delete_keys, existing_env)
+                existing_env = _parse_env_file(self.env_path)
             combined: dict[str, Any] = {}
             if updates:
                 combined.update(updates)
@@ -982,6 +988,17 @@ class EnvManager:
                 if ck not in combined:
                     combined[ck] = ""
 
+            if not combined and delete_keys:
+                self.refresh_provider_caches(reload_models=reload_models)
+                snapshot = self.get_snapshot()
+                return {
+                    "updated_keys": sorted(delete_keys),
+                    "deleted_keys": sorted(delete_keys),
+                    "reloaded": True,
+                    "warnings": [],
+                    "entries": snapshot["entries"],
+                    "snapshot": snapshot,
+                }
             if not combined:
                 return {
                     "updated_keys": [],
@@ -1022,6 +1039,23 @@ class EnvManager:
                 "entries": snapshot["entries"],
                 "snapshot": snapshot,
             }
+
+    def _delete_custom_keys(self, keys: list[str], existing_env: dict[str, str]) -> None:
+        """Remove custom variables from .env entirely (built-in settings can only be cleared)."""
+        known = set(self._collect_schema_keys(_parse_env_example(self.env_example_path)))
+        wanted = {str(k).strip() for k in keys if str(k).strip()}
+        built_in = sorted(k for k in wanted if k in known or k in Settings.model_fields)
+        if built_in:
+            raise ValueError(
+                f"{', '.join(built_in)} is a built-in setting and cannot be deleted; clear its value instead."
+            )
+        present = {k for k in wanted if k in existing_env}
+        if not present:
+            return
+        self._write_env_atomic({}, remove_keys=present)
+        for key in present:
+            os.environ.pop(key, None)
+        logger.info("Deleted custom environment keys: %s", sorted(present))
 
     def reload_env(self) -> dict[str, Any]:
         """Reload .env from disk into os.environ and the live settings singleton."""

@@ -70,6 +70,33 @@ _WEB_SEARCH_RE = re.compile(
     r"^(?:please\s+)?(?:search\s+(?:the\s+)?web\s+for|web\s+search|google(?:\s+for)?)\s+(?P<query>.{2,90})[.!?]*$",
     re.IGNORECASE,
 )
+_DEEP_SEARCH_EN_RE = re.compile(
+    r"^(?:please\s+)?(?:do\s+(?:a\s+)?)?(?:deep\s+(?:web\s*)?(?:search|research)|research)\s+(?:(?:for|on|about|into)\s+)?"
+    r"(?P<query>.{3,300}?)[.!?]*$",
+    re.IGNORECASE,
+)
+_DEEP_SEARCH_HI_RE = re.compile(
+    r"^(?P<query>.{3,300}?)\s+(?:(?:k[ei]?\s+)?ba+re\s+(?:me|mein|main|mai)\s+|(?:par|pe|pr|ka|ki|ke\s+liye)\s+)?"
+    r"(?:(?:deep|gehri|gahri)\s+(?:web\s*)?(?:search|research|khoj)|research)\s+"
+    r"(?:karo|kro|kar\s*do|kr\s*do|krdo|karke\s+batao|krke\s+btao|kar\s+ke\s+batao)[.!?]*$",
+    re.IGNORECASE,
+)
+# "research X and mail it to Y" is more than a search, so the planner handles it.
+_MORE_THAN_SEARCH_RE = re.compile(
+    r"\b(?:and|then|aur|or|phir|fir)\b.*\b(?:send|mail|email|save|write|open|create|type|play|bhej\w*|likh\w*|khol\w*|bana\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def match_deep_search(query: str) -> str | None:
+    """The topic, when the whole request is 'research this'."""
+    text = " ".join((query or "").split())
+    hit = _DEEP_SEARCH_HI_RE.match(text) or _DEEP_SEARCH_EN_RE.match(text)
+    if not hit or _MORE_THAN_SEARCH_RE.search(text):
+        return None
+    return hit.group("query").strip() or None
+
+
 _OPEN_URL_RE = re.compile(
     r"^(?:please\s+)?(?:open|go\s+to|visit|launch)\s+(?P<url>https?://[^\s]+|[a-zA-Z0-9.-]+\.(?:com|org|net|io|ai|dev|app|in)(?:/[^\s]*)?)[.!?]*$",
     re.IGNORECASE,
@@ -112,6 +139,35 @@ _SHORTCUT_PATTERNS: dict[str, re.Pattern[str]] = {
     "zoom_out": re.compile(r"^zoom\s+out[.!?]*$", re.IGNORECASE),
     "undo": re.compile(r"^undo(?:\s+(?:that|it|this))?[.!?]*$", re.IGNORECASE),
 }
+# One-step Hinglish commands, rewritten to the English form the patterns above already understand.
+_HI_TAIL = r"(?:\s+(?:do|dena|dijiye|de|na|please|yaar))*[.!?]*$"
+_HI_DO = r"(?:k(?:a)?r(?:o|na|iye)?|kro)"
+_HINGLISH_REWRITES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(pattern + _HI_TAIL, re.IGNORECASE), english)
+    for pattern, english in (
+        (rf"^(?:awa+z|volume|sound)\s+(?:ko\s+)?(?P<n>\d{{1,3}})\s*(?:%|percent|pratishat)?\s*(?:par\s+|pe\s+|pr\s+)?{_HI_DO}", r"set volume to \g<n>"),
+        (rf"^(?:awa+z|volume|sound)\s+(?:ko\s+)?(?:thoda\s+|thodi\s+)?(?:badha+o?|bada+o?|tez\s+{_HI_DO}|zya+da\s+{_HI_DO})", "volume up"),
+        (rf"^(?:awa+z|volume|sound)\s+(?:ko\s+)?(?:thoda\s+|thodi\s+)?(?:ghata+o?|kam\s+{_HI_DO}|dheemi\s+{_HI_DO})", "volume down"),
+        (rf"^(?:awa+z|volume|sound)\s+(?:ko\s+)?(?:band|mute)\s+{_HI_DO}", "mute"),
+        (rf"^(?:page\s+)?(?:ko\s+)?(?:thoda\s+)?(?:neeche|niche)\s+(?:scroll\s+)?{_HI_DO}", "scroll down"),
+        (rf"^(?:page\s+)?(?:ko\s+)?(?:thoda\s+)?(?:u+par)\s+(?:scroll\s+)?{_HI_DO}", "scroll up"),
+        (rf"^screenshot\s+(?:le(?:lo)?|lo|{_HI_DO})", "take a screenshot"),
+        (r"^battery\s+(?:kitni|kitna)(?:\s+(?:hai|h|bachi|bacha))*", "battery status"),
+        (rf"^(?P<app>[a-zA-Z0-9._+\-]+(?:\s+[a-zA-Z0-9._+\-]+)?)\s+(?:ko\s+)?(?:khol(?:o|na|iye)?|open\s+{_HI_DO}|chalu\s+{_HI_DO})", r"open \g<app>"),
+        (rf"^(?P<app>[a-zA-Z0-9._+\-]+(?:\s+[a-zA-Z0-9._+\-]+)?)\s+(?:ko\s+)?(?:band|close)\s+{_HI_DO}", r"close \g<app>"),
+    )
+)
+
+
+def hinglish_to_command(text: str) -> str | None:
+    """English form of a simple one-step Hinglish command, or None."""
+    for pattern, english in _HINGLISH_REWRITES:
+        m = pattern.match(text)
+        if m:
+            return m.expand(english)
+    return None
+
+
 _BROWSER_ONLY_SHORTCUTS = frozenset({"new_tab", "next_tab", "prev_tab", "reload", "back", "forward", "find"})
 
 
@@ -226,6 +282,30 @@ class FastIntentRouter:
         (e.g. 'mute volume and open youtube and open notepad') with zero LLM calls.
         Returns None unless EVERY clause resolves deterministically.
         """
+        from app.nexus.application.recipes import match_system_report_teams
+
+        person = match_system_report_teams(query)
+        if person:
+            return [
+                FastIntentMatch(
+                    action="recipe.system_report_teams",
+                    parameters={"person": person},
+                    strategy="recipe",
+                    title=f"System report -> Notepad -> send to {person} on Teams",
+                )
+            ]
+
+        topic = match_deep_search(query)
+        if topic:
+            return [
+                FastIntentMatch(
+                    action="web.search_agent",
+                    parameters={"query": topic, "depth": "deep", "max_sources": 6},
+                    strategy="web",
+                    title=f"Deep web search: {topic}"[:120],
+                )
+            ]
+
         single = self._match_single(query, active_app=active_app, user_id=user_id)
         if single is not None:
             return [single]
@@ -261,6 +341,7 @@ class FastIntentRouter:
         text = (query or "").strip()
         if not text or len(text) > 120:
             return None
+        text = hinglish_to_command(text) or text
 
         # Zero-LLM contextual instant browser shortcuts & relative scroll follow-ups (Freefall instant.py)
         uid_key = str(user_id or "default")
@@ -353,7 +434,7 @@ class FastIntentRouter:
         vol_match = _VOLUME_SET_RE.match(text)
         if vol_match:
             level = max(0, min(100, int(vol_match.group("level"))))
-            return self._hit("system.volume", {"level": level}, f"Set volume to {level}%", t0)
+            return self._hit("system.volume", {"action": "set", "level": level}, f"Set volume to {level}%", t0)
 
         if _CLIPBOARD_GET_RE.match(text):
             return self._hit("clipboard.get", {}, "Read clipboard", t0)

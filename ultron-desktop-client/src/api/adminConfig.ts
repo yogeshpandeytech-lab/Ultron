@@ -173,6 +173,8 @@ export interface EnvDraftItem {
   dirty?: boolean;
   allow_clear?: boolean;
   is_new?: boolean;
+  /** Added by the user (not a built-in setting), so it can be deleted from .env. */
+  is_custom?: boolean;
   description?: string;
   category: string;
   default_value?: string;
@@ -364,6 +366,7 @@ export function createEnvDrafts(entries: readonly EnvEntry[]): EnvDraftItem[] {
       dirty: false,
       allow_clear: false,
       is_new: false,
+      is_custom: Boolean((entry as { is_custom?: boolean }).is_custom),
       description: entry.description,
       category: entry.category || "Other",
       default_value: entry.default_value,
@@ -775,9 +778,9 @@ export async function saveModelsConfig(pipelines: ModelPipelinesConfig): Promise
   return normalizeModelsConfigResponse(unwrap(data));
 }
 
-export async function discoverModels(): Promise<DiscoverModelsResponse> {
+export async function discoverModels(refresh = true): Promise<DiscoverModelsResponse> {
   const { api, unwrap } = await getClient();
-  const { data } = await api.get("/admin/models/discover");
+  const { data } = await api.get("/admin/models/discover", { params: { refresh } });
   return normalizeDiscoverResponse(unwrap(data));
 }
 
@@ -809,9 +812,10 @@ export async function getEnvConfig(): Promise<EnvConfigResponse> {
 export async function updateEnvConfig(
   updates: Record<string, string>,
   clear_keys: string[] = [],
+  delete_keys: string[] = [],
 ): Promise<EnvSaveResponse> {
   const { api, unwrap } = await getClient();
-  const { data } = await api.put("/admin/env", { updates, clear_keys });
+  const { data } = await api.put("/admin/env", { updates, clear_keys, delete_keys });
   const res = unwrap<Record<string, unknown>>(data) ?? {};
   return {
     updated_keys: Array.isArray(res.updated_keys) ? res.updated_keys.map(String) : Object.keys(updates),
@@ -839,7 +843,10 @@ export async function reloadEnvConfig(): Promise<EnvSaveResponse> {
 export async function getEnginesWarmup(): Promise<EngineWarmupSnapshot> {
   const { api, unwrap } = await getClient();
   const { data } = await api.get("/health/engines");
-  return unwrap<EngineWarmupSnapshot>(data);
+  const snapshot = unwrap<EngineWarmupSnapshot | undefined>(data);
+  // Home reads status and summary directly, so reject a partial reply instead of crashing the page.
+  if (!snapshot?.status || !snapshot.summary) throw new Error("Invalid engine warmup response");
+  return snapshot;
 }
 
 export async function triggerEnginesWarmup(): Promise<EngineWarmupSnapshot> {
