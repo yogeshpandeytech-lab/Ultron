@@ -193,13 +193,21 @@ A change in `src/` shows up at once. A change in `src-tauri/` (Rust) needs the a
 | 1420 | Frontend (Vite) | `npm run dev` (step 4) |
 | 11434 | Ollama (optional) | starts with Windows |
 
-Only one program can hold port 8000. If another app (for example another assistant) is using it, stop that one or start ULTRON with `--port 8001` and put the same port in the frontend `.env`.
+Only one program can hold port 8000. If another app (for example OpenJarvis) is using it, sign-in fails with "not the ULTRON backend". Either stop that app, or start ULTRON on another port and tell the frontend:
+
+```powershell
+# backend
+.\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8001
+# ultron-desktop-client\.env  (then restart npm run dev)
+VITE_NEXUS_BRIDGE_URL=http://127.0.0.1:8001/api/v1
+VITE_WS_BASE_URL=ws://127.0.0.1:8001
+```
 
 ### 6. Common problems
 
 | What you see | Fix |
 |---|---|
-| "Core Connecting" never turns "Core Open" | backend is not running, or the port in the frontend `.env` is different |
+| "Core Connecting" never turns "Core Open", or sign-in says "not the ULTRON backend" | backend is not running, another program holds that port, or the port in the frontend `.env` is different (see section 5) |
 | Backend stops at start with a database error | LocalDB is not running: `sqllocaldb start MSSQLLocalDB`; check the driver name in `.env` |
 | Redis timeout or refused | `docker compose up -d redis`; start Docker Desktop first |
 | `npm run dev`: port 1420 in use | another copy is running; close it (the port is fixed because the desktop app expects it) |
