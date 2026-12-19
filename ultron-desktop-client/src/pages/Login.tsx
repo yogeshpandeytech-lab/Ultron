@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { useAuth } from "../AuthContext";
+import axios from "axios";
 import { errorMessage } from "../api/client";
+import { CONFIG } from "../config";
 import { BRAND } from "../lib/brand";
 import {
   forgetRememberedLogin,
@@ -46,7 +48,13 @@ export function Login() {
       }
       navigate("/", { replace: true });
     } catch (err) {
-      setError(errorMessage(err, "Login failed"));
+      // 404/405 on the sign-in address means another program (not ULTRON) answers on that port.
+      const wrongServer = axios.isAxiosError(err) && [404, 405].includes(err.response?.status ?? 0);
+      setError(
+        wrongServer
+          ? `${CONFIG.API_BASE_URL} is not the ULTRON backend (another program uses this port). Start ULTRON's backend, or set VITE_NEXUS_BRIDGE_URL in .env to its port and restart npm run dev.`
+          : errorMessage(err, "Login failed"),
+      );
     } finally {
       setBusy(false);
     }

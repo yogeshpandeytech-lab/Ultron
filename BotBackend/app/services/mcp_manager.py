@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -68,6 +68,30 @@ def _default_storage_path() -> Path:
 
 def _is_secret_key(key: str) -> bool:
     return bool(_SECRET_KEY_PATTERN.search(key or ""))
+
+
+# A plugin's secret is kept in .env; its config only holds a reference such as "${BRAVE_API_KEY}".
+_ENV_REF = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
+
+
+def resolve_env_ref(value: Any) -> str:
+    """Turn "${NAME}" into the current value of NAME from the environment; other values pass through."""
+    text = str(value)
+    match = _ENV_REF.match(text.strip())
+    return os.environ.get(match.group(1), "") if match else text
+
+
+def _dotenv_name(server_id: str, key: str, *, header: bool = False) -> str:
+    if not header and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+        return key.upper()
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", f"MCP_{server_id}_{key}").strip("_").upper()
+    return slug[:100]
+
+
+def _write_to_dotenv(values: dict[str, str]) -> None:
+    from app.services.env_manager import get_env_manager
+
+    get_env_manager().update_env(custom_vars=values, reload_models=False)
 
 
 def mask_secret_value(value: str) -> str:
@@ -186,6 +210,15 @@ class _MCPClientProtocolError(RuntimeError):
     pass
 
 
+def _closed_reason(stderr: bytes) -> str:
+    """Say what the plugin printed before it stopped, for example a missing API key."""
+    from app.core.sanitizer import mask_secrets
+
+    lines = [ln.strip() for ln in stderr.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+    said, _ = mask_secrets(" | ".join(lines[-3:])[:300])
+    return f"The plugin stopped by itself: {said}" if said else "The plugin stopped by itself without a message"
+
+
 class LightweightMCPClient:
     """
     Lightweight JSON-RPC 2.0 MCP client supporting:
@@ -227,7 +260,7 @@ class LightweightMCPClient:
 
         proc_env = os.environ.copy()
         if self.config.env:
-            proc_env.update({str(k): str(v) for k, v in self.config.env.items()})
+            proc_env.update({str(k): resolve_env_ref(v) for k, v in self.config.env.items()})
 
         resolved_cmd = shutil.which(self.config.command) or self.config.command
 
@@ -258,7 +291,13 @@ class LightweightMCPClient:
                     raise TimeoutError(f"MCP stdio timeout waiting for response id={expected_id}")
                 line = await asyncio.wait_for(proc.stdout.readline(), timeout=remaining)
                 if not line:
-                    raise _MCPClientProtocolError("MCP stdio server closed stdout unexpectedly")
+                    why = b""
+                    if proc.stderr is not None:
+                        try:
+                            why = await asyncio.wait_for(proc.stderr.read(), timeout=2.0)
+                        except asyncio.TimeoutError:
+                            pass
+                    raise _MCPClientProtocolError(_closed_reason(why))
                 text = line.decode("utf-8", errors="replace").strip()
                 if not text:
                     continue
@@ -335,7 +374,8 @@ class LightweightMCPClient:
                     raise TimeoutError(f"MCP stdio timeout waiting for response id={expected_id}")
                 line = proc.stdout.readline()
                 if not line:
-                    raise _MCPClientProtocolError("MCP stdio server closed stdout unexpectedly")
+                    why = proc.stderr.read() if proc.stderr is not None and proc.poll() is not None else b""
+                    raise _MCPClientProtocolError(_closed_reason(why))
                 text = line.decode("utf-8", errors="replace").strip()
                 if not text:
                     continue
@@ -414,7 +454,7 @@ class LightweightMCPClient:
 
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
         if self.config.headers:
-            headers.update(self.config.headers)
+            headers.update({k: resolve_env_ref(v) for k, v in self.config.headers.items()})
 
         async with httpx.AsyncClient(timeout=self.config.timeout_seconds) as client:
             init_id = self._next_id()
@@ -456,7 +496,7 @@ class LightweightMCPClient:
         # or discover POST endpoint from SSE stream.
         headers = {"Accept": "text/event-stream"}
         if self.config.headers:
-            headers.update(self.config.headers)
+            headers.update({k: resolve_env_ref(v) for k, v in self.config.headers.items()})
 
         post_url = self.config.url
         async with httpx.AsyncClient(timeout=self.config.timeout_seconds) as client:
@@ -502,12 +542,19 @@ class MCPManager:
     dynamic tool discovery, risk tiering, and tool execution.
     """
 
-    def __init__(self, storage_path: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        storage_path: str | Path | None = None,
+        env_writer: Callable[[dict[str, str]], None] | None = None,
+    ) -> None:
+        # Only the real app (default storage) writes plugin secrets into the real .env.
+        self._env_writer = env_writer if env_writer is not None else (None if storage_path else _write_to_dotenv)
         self.storage_path = Path(storage_path) if storage_path else _default_storage_path()
         self.storage_path.parent.mkdir(parents=True, exist_ok=True)
         self._servers: dict[str, MCPServerConfig] = {}
         self._tools: dict[str, MCPToolInfo] = {}  # keyed by wire_name
         self._statuses: dict[str, MCPServerStatus] = {}
+        self._retries: set[asyncio.Task[Any]] = set()
         self._load()
 
     def _load(self) -> None:
@@ -526,7 +573,37 @@ class MCPManager:
             logger.error("Failed to load MCP server config from %s: %s", self.storage_path, type(exc).__name__)
             self._servers = {}
 
+    def _move_secrets_to_dotenv(self) -> None:
+        """Put plugin keys/tokens into .env and keep only "${NAME}" references in the plugin config."""
+        if self._env_writer is None:
+            return
+        pending: dict[str, str] = {}
+        changes: list[tuple[MCPServerConfig, str, str, str]] = []
+        for cfg in self._servers.values():
+            for field_name, mapping in (("env", cfg.env), ("headers", cfg.headers)):
+                for key, value in (mapping or {}).items():
+                    text = str(value or "")
+                    is_secret = _is_secret_key(key) or (field_name == "headers" and key.lower() == "authorization")
+                    if not is_secret or not text.strip() or _ENV_REF.match(text.strip()):
+                        continue
+                    name = _dotenv_name(cfg.id, key, header=field_name == "headers")
+                    pending[name] = text
+                    changes.append((cfg, field_name, key, name))
+        if not pending:
+            return
+        try:
+            self._env_writer(pending)
+        except Exception as exc:  # keep the key in the plugin config rather than lose it
+            logger.warning("Could not store plugin secrets in .env (%s); keeping them in the plugin config", exc)
+            return
+        for cfg, field_name, key, name in changes:
+            mapping = dict(getattr(cfg, field_name))
+            mapping[key] = "${" + name + "}"
+            setattr(cfg, field_name, mapping)
+            os.environ[name] = pending[name]
+
     def _save(self) -> None:
+        self._move_secrets_to_dotenv()
         payload = {"servers": [cfg.model_dump(mode="json") for cfg in self._servers.values()]}
         tmp_path = self.storage_path.with_suffix(".json.tmp")
         tmp_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -734,6 +811,23 @@ class MCPManager:
             )
             self._statuses[server_id] = st
             return st
+
+    def retry_failed_in_background(self, min_wait: float = 300.0) -> list[str]:
+        """Try plugins again that were down (slow first start, network off). Returns the ids being retried."""
+        now = time.time()
+        due = [
+            sid for sid, cfg in self._servers.items()
+            if cfg.enabled
+            and not (self._statuses.get(sid) and self._statuses[sid].connected)
+            and now - ((self._statuses.get(sid) and self._statuses[sid].last_checked_at) or 0) > min_wait
+        ]
+        for sid in due:
+            # Stamp first, so a second task does not start the same retry.
+            self._statuses.setdefault(sid, MCPServerStatus(server_id=sid)).last_checked_at = now
+            task = asyncio.create_task(self.connect_server(sid))
+            self._retries.add(task)
+            task.add_done_callback(self._retries.discard)
+        return due
 
     async def reconnect_all(self) -> dict[str, MCPServerStatus]:
         server_ids = list(self._servers.keys())

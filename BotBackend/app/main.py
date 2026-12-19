@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.middleware.rate_limit_middleware import GlobalRateLimitMiddleware
 from app.core.origin_validation import OriginHostMiddleware
 from app.api.exception_handlers import register_exception_handlers
-from app.api.v1 import auth, chat, documents, health, speech, email, features, user, client, nexus, admin_users, admin_env, admin_models, admin_mcp, admin_swarm, owner, contacts, devices, organizer, ambient, presence
+from app.api.v1 import auth, chat, documents, health, speech, email, features, user, client, nexus, admin_users, admin_env, admin_models, admin_mcp, admin_swarm, owner, contacts, devices, organizer, ambient, presence, claude_runs
 from app.config import settings
 from app.lifespan import lifespan
 
@@ -47,6 +47,7 @@ def create_app() -> FastAPI:
     app.include_router(organizer.router, prefix="/api/v1")
     app.include_router(ambient.router, prefix="/api/v1")
     app.include_router(presence.router, prefix="/api/v1")
+    app.include_router(claude_runs.router, prefix="/api/v1")
     app.include_router(nexus.router)
     return app
 

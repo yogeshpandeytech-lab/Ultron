@@ -70,7 +70,8 @@ RE_PASSWORD_PHRASE = re.compile(
 )
 RE_POSTAL_CONTEXT = re.compile(r"(?i)\b(?:pin\s*code|pincode|postal|zip(?:\s*code)?|address)\b")
 RE_OTP_PREFIX = re.compile(
-    r"(?i)(?:\b(?:otp|verification\s+code|one-time\s+password|security\s+code|code\s+is|(?:atm|upi|login|security|secret|card)?\s*pin(?!\s*code))\b[^\d\n\r]{0,25})(\b\d{4,8}\b)"
+    # A bare "code is" counts only when the number follows directly: "code is BLUE-4471" is an ordinary label.
+    r"(?i)(?:\bcode\s+is[\s:]{0,3}|\b(?:otp|verification\s+code|one-time\s+password|security\s+code|(?:atm|upi|login|security|secret|card)?\s*pin(?!\s*code))\b[^\d\n\r]{0,25})(\b\d{4,8}\b)"
 )
 RE_OTP_SUFFIX = re.compile(
     r"(?i)(\b\d{4,8}\b)(?:[^\d\n\r]{0,25}\b(?:is\s+your\s+(?:otp|verification\s+code|one-time\s+password|pin(?!\s*code))|otp|verification\s+code|pin(?!\s*code))\b)"

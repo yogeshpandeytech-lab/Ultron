@@ -440,6 +440,7 @@ class AmbientBriefingService:
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "greeting": greeting,
             "summary": summary,
+            "tasks_due": len(pending_tasks),
             "cards": cards,
         }
 

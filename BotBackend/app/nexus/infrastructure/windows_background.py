@@ -147,8 +147,41 @@ def _process_name_for_pid(pid: int) -> str:
         kernel32.CloseHandle(handle)
 
 
+def _label(target: TargetBinding) -> str:
+    from app.nexus.infrastructure.situation import safe_title
+
+    return safe_title(target.title, target.process_name)
+
+
+def _private_refusal(target: TargetBinding) -> dict[str, Any] | None:
+    """Never send input to a window whose title looks like it holds a secret."""
+    from app.core.owner_privacy import is_denied
+    from app.nexus.infrastructure.situation import is_private_title
+
+    if is_denied(target.title, target.process_name):
+        return {
+            "ok": False,
+            "blocked": "owner_denylist",
+            "reason": f"The owner put {target.process_name or 'this app'} on the Deny-List, so ULTRON will not read or use it.",
+        }
+    if is_private_title(target.title):
+        return {
+            "ok": False,
+            "blocked": "private_window",
+            "reason": (
+                f"The {target.process_name or 'target'} window that is open looks private "
+                "(its title mentions a password, PIN or account), so ULTRON will not type or click in it. "
+                "Open a new window or a file instead."
+            ),
+        }
+    return None
+
+
 def find_target_binding(target_app: str) -> TargetBinding | None:
-    """Find a visible top-level window matching `target_app` and bind (pid, start_time)."""
+    """Find a visible top-level window matching `target_app` and bind (pid, start_time).
+
+    A window ULTRON opened itself for this app wins over other windows of the same app.
+    """
     if not _is_win32():
         return None
     import win32gui
@@ -157,6 +190,20 @@ def find_target_binding(target_app: str) -> TargetBinding | None:
     needle = normalize_app_key(target_app)
     if not needle:
         return None
+
+    from app.nexus.infrastructure.situation import remembered_window
+
+    mine = remembered_window(needle)
+    if mine and win32gui.IsWindow(mine) and win32gui.IsWindowVisible(mine):
+        _, pid = win32process.GetWindowThreadProcessId(mine)
+        if pid:
+            return TargetBinding(
+                pid=pid,
+                start_time=get_process_start_time(pid) or 0,
+                hwnd=mine,
+                title=(win32gui.GetWindowText(mine) or "").strip(),
+                process_name=_process_name_for_pid(pid),
+            )
 
     candidates: list[TargetBinding] = []
 
@@ -251,6 +298,9 @@ def background_click(
     target = find_target_binding(target_app)
     if target is None:
         return {"ok": False, "reason": f"Target window '{target_app}' not found"}
+    refusal = _private_refusal(target)
+    if refusal:
+        return refusal
 
     user32 = ctypes.windll.user32
     pt = wintypes.POINT(int(x), int(y))
@@ -262,7 +312,7 @@ def background_click(
         if not (rect.left <= pt.x <= rect.right and rect.top <= pt.y <= rect.bottom):
             return {
                 "ok": False,
-                "reason": f"Point ({x}, {y}) is outside '{target.title}' (pid={target.pid})",
+                "reason": f"Point ({x}, {y}) is outside '{_label(target)}' (pid={target.pid})",
             }
         hwnd_at_pt = target.hwnd
 
@@ -289,7 +339,7 @@ def background_click(
     return {
         "ok": True,
         "mode": "background_post_message",
-        "target_title": target.title,
+        "target_title": _label(target),
         "process": target.process_name,
         "hwnd": hwnd_at_pt,
         "client_xy": [client_pt.x, client_pt.y],
@@ -312,6 +362,9 @@ def background_scroll(
     target = find_target_binding(target_app)
     if target is None:
         return {"ok": False, "reason": f"Target window '{target_app}' not found"}
+    refusal = _private_refusal(target)
+    if refusal:
+        return refusal
 
     user32 = ctypes.windll.user32
     hwnd_target = target.hwnd
@@ -339,7 +392,7 @@ def background_scroll(
     return {
         "ok": True,
         "mode": "background_scroll",
-        "target_title": target.title,
+        "target_title": _label(target),
         "dx": dx,
         "dy": dy,
         "cursor_hijacked": False,
@@ -358,7 +411,13 @@ def background_type(
     target = find_target_binding(target_app)
     if target is None:
         return {"ok": False, "reason": f"Target window '{target_app}' not found"}
+    refusal = _private_refusal(target)
+    if refusal:
+        return refusal
 
+    # Planners sometimes send "false" as text; only a real yes may press Enter.
+    if isinstance(press_enter, str):
+        press_enter = press_enter.strip().lower() in {"true", "1", "yes"}
     hwnd = _resolve_focus_hwnd(target)
     user32 = ctypes.windll.user32
     encoded = (text or "").encode("utf-16-le")
@@ -381,7 +440,7 @@ def background_type(
     return {
         "ok": True,
         "mode": "background_wm_char",
-        "target_title": target.title,
+        "target_title": _label(target),
         "process": target.process_name,
         "chars": len(text or ""),
         "cursor_hijacked": False,
@@ -401,6 +460,9 @@ def uia_invoke_element(
     target = find_target_binding(target_app)
     if target is None:
         return {"ok": False, "reason": f"Target window '{target_app}' not found"}
+    refusal = _private_refusal(target)
+    if refusal:
+        return refusal
     if not name and not automation_id:
         return {"ok": False, "reason": "Provide 'name' or 'automation_id'"}
 
@@ -453,7 +515,7 @@ if ($acted) {{
 
         try:
             res = json.loads(out[-1])
-            res["target_title"] = target.title
+            res["target_title"] = _label(target)
             res["cursor_hijacked"] = False
             return res
         except Exception:
@@ -487,8 +549,11 @@ def capture_private_window(*, target_app: str, max_edge: int = 1280) -> dict[str
     target = find_target_binding(target_app)
     if target is None:
         return {"ok": False, "reason": f"Target window '{target_app}' not found"}
+    refusal = _private_refusal(target)
+    if refusal:
+        return refusal
     if is_sensitive_window(target.title, target.process_name):
-        return {"ok": False, "blocked": "sensitive_window", "reason": f"Blocked sensitive window '{target.title}'"}
+        return {"ok": False, "blocked": "sensitive_window", "reason": f"Blocked sensitive window '{_label(target)}'"}
 
     user32 = ctypes.windll.user32
     screen_w = int(user32.GetSystemMetrics(0) or 1920)
@@ -557,7 +622,7 @@ def capture_private_window(*, target_app: str, max_edge: int = 1280) -> dict[str
     return {
         "ok": True,
         "private_mode": True,
-        "target_title": target.title,
+        "target_title": _label(target),
         "process_name": target.process_name,
         "width": composited.width,
         "height": composited.height,

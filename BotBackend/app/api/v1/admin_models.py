@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -16,6 +17,10 @@ from app.services.model_router_service import (
 )
 
 router = APIRouter(prefix="/admin/models", tags=["Admin Models"])
+
+# Listing every provider's models takes about seven seconds, so opening the page reuses a recent answer.
+_DISCOVERY_REUSE_SECONDS = 120.0
+_last_discovery: tuple[float, dict[str, Any]] | None = None
 
 LOOPBACK_CLIENT_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 
@@ -93,10 +98,16 @@ async def discover_models(
     request: Request,
     _admin: AdminDep,
     router_svc: ModelRouterService = Depends(get_model_router_service),
+    refresh: bool = True,
 ) -> dict[str, Any]:
     """Discover installed local Ollama models/capabilities and configured cloud models."""
+    global _last_discovery
     _verify_localhost(request)
-    return await router_svc.discover_models()
+    if not refresh and _last_discovery and time.monotonic() - _last_discovery[0] < _DISCOVERY_REUSE_SECONDS:
+        return _last_discovery[1]
+    found = await router_svc.discover_models()
+    _last_discovery = (time.monotonic(), found)
+    return found
 
 
 @router.post("/test")

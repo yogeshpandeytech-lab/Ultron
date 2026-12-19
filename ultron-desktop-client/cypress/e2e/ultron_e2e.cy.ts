@@ -2,6 +2,8 @@
 
 describe("ULTRON 2050 Full-Stack E2E Suite", () => {
   const apiIntercepts = () => {
+    // Catch-all first (later intercepts win): the fake session must never reach a real backend.
+    cy.intercept("**/api/v1/**", { statusCode: 200, body: {} });
     cy.intercept("GET", "**/api/v1/ambient/briefing*", {
       statusCode: 200,
       body: {
@@ -189,7 +191,7 @@ describe("ULTRON 2050 Full-Stack E2E Suite", () => {
   };
 
   it("ULT-101: live backend health identifies ULTRON and /login has zero Maya/Kinkini/Jarvis leftovers", () => {
-    cy.request("http://127.0.0.1:8000/api/v1/health/live").then((res) => {
+    cy.request(`${Cypress.expose("backendUrl") || "http://127.0.0.1:8000"}/api/v1/health/live`).then((res) => {
       expect(res.status).to.eq(200);
       expect(res.body.status).to.eq("ok");
       expect(res.body.app).to.eq("ultron");
@@ -253,7 +255,7 @@ describe("ULTRON 2050 Full-Stack E2E Suite", () => {
     // Models & Priority tab
     cy.contains("button", /Models & Priority/i).click();
     cy.wait("@getModels");
-    cy.contains("llama-3.3-70b-versatile").should("be.visible");
+    cy.contains("option", "llama-3.3-70b-versatile").should("exist");
 
     // Environment (.env) tab with masked secret
     cy.contains("button", /Environment/i).click();

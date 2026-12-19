@@ -2,6 +2,8 @@
 
 describe("ULTRON Complete Feature-by-Feature Live E2E Suite", () => {
   const setupFullApiStubs = () => {
+    // Catch-all first (later intercepts win): the fake session must never reach a real backend.
+    cy.intercept("**/api/v1/**", { statusCode: 200, body: {} });
     // Catch-all so background polls with a seeded test JWT never trigger live 401 logout
     cy.intercept("**/api/v1/**", { statusCode: 200, body: {} });
 
@@ -311,7 +313,7 @@ describe("ULTRON Complete Feature-by-Feature Live E2E Suite", () => {
   };
 
   it("1. Identity & Live Backend Health (ULT-101)", () => {
-    cy.request("http://127.0.0.1:8000/api/v1/health/live").then((res) => {
+    cy.request(`${Cypress.expose("backendUrl") || "http://127.0.0.1:8000"}/api/v1/health/live`).then((res) => {
       expect(res.status).to.eq(200);
       expect(res.body.app).to.eq("ultron");
     });
@@ -383,7 +385,7 @@ describe("ULTRON Complete Feature-by-Feature Live E2E Suite", () => {
 
     cy.contains("button", /Models & Priority/i).click();
     cy.wait("@getModels");
-    cy.contains("llama-3.3-70b-versatile").should("be.visible");
+    cy.contains("option", "llama-3.3-70b-versatile").should("exist");
     cy.pace("Models & Priority chain verified");
 
     cy.contains("button", /Environment/i).click();

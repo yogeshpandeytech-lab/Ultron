@@ -89,31 +89,130 @@ ultron/
 
 ---
 
-## Quick Start
+## How to run (Windows)
 
-### Prerequisites
-- **Python 3.12+**
-- **Node.js 22+** (supports `--experimental-strip-types` for frontend tests)
-- **Redis** running locally (`127.0.0.1:6379`)
-- Optional for local Rust binary builds: **Rust toolchain** + **Visual Studio Build Tools (C++ workload)**
+Two programs run together: the **backend** (`BotBackend`, port 8000) and the **frontend** (`ultron-desktop-client`, port 1420). Start the backend first.
 
-### 1. Backend Setup (`BotBackend`)
+### What must be installed once
+
+| Need | Why | Check |
+|---|---|---|
+| Python 3.12 (not 3.13) | backend | `python --version` |
+| Node.js 22+ and npm | frontend | `node -v` |
+| Redis on `127.0.0.1:6379` | chat history and sessions | `docker compose up -d redis` (Docker Desktop must be running) |
+| SQL Server LocalDB + ODBC Driver 17 | the database (`(localdb)\MSSQLLocalDB`) | `sqllocaldb info` |
+| Ollama (optional) | local models, works offline | `ollama pull llama3.2` (also `qwen3-vl:8b`, `moondream` for pictures) |
+| Rust + Visual Studio C++ Build Tools (optional) | only to build the desktop `.exe` | `cargo --version` |
+
+### 1. Backend (`BotBackend`), first time
+
 ```powershell
 cd BotBackend
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-pip install supertonic
-copy .env.example .env   # Fill in your own API keys locally (never commit .env)
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,desktop]"
+copy .env.example .env
 ```
 
-### 2. Frontend / Desktop Setup (`ultron-desktop-client`)
+There is no `requirements.txt`: the packages are listed in `pyproject.toml` (the `desktop` extra adds Windows UI Automation, which ULTRON needs to control other apps).
+
+Open `.env` and fill in, at least:
+- `SECRET_KEY` (a long random text) and the Redis password (`REDIS_URL` and `REDIS_PASSWORD` must match what you gave Redis).
+- One AI key: `GROQ_API_KEY` (free tier is enough) or `GEMINI_API_KEY`. Without any key only local Ollama models answer.
+- Never commit `.env`.
+
+### 2. Backend, every time
+
+```powershell
+cd BotBackend
+docker compose up -d redis
+.\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000
+```
+
+Wait for the start to finish (the first start loads models and can take a minute), then check it:
+
+```powershell
+curl http://127.0.0.1:8000/api/v1/health/live
+```
+
+Keep this window open. Stop with `Ctrl+C`.
+
+### 3. Frontend (`ultron-desktop-client`), first time
+
 ```powershell
 cd ultron-desktop-client
 npm install
-npm run dev              # Vite UI at http://localhost:1420
+copy .env.example .env
 ```
+
+`.env` already points to the local backend:
+
+```text
+VITE_NEXUS_BRIDGE_URL=http://127.0.0.1:8000/api/v1
+VITE_WS_BASE_URL=ws://127.0.0.1:8000
+```
+
+### 4. Frontend, every time
+
+**In a browser (UI only, no desktop control):**
+
+```powershell
+cd ultron-desktop-client
+npm run dev
+```
+
+Open <http://localhost:1420> and sign in.
+
+**As the desktop app (can open apps, type, click, speak):**
+
+```powershell
+cd ultron-desktop-client
+npm run dev                # keep this running: the app loads the UI from port 1420
+```
+
+Then, in a second window, start the app. Either run the already built file:
+
+```powershell
+.\src-tauri\target\debug\ultron-desktop-client.exe
+```
+
+or build and run it yourself (needs Rust and the C++ Build Tools):
+
+```powershell
+npm run tauri dev
+```
+
+A change in `src/` shows up at once. A change in `src-tauri/` (Rust) needs the app to be rebuilt.
+
+### 5. Order and ports
+
+| Port | What | Start it |
+|---|---|---|
+| 6379 | Redis | `docker compose up -d redis` |
+| 8000 | Backend | `uvicorn ...` (step 2) |
+| 1420 | Frontend (Vite) | `npm run dev` (step 4) |
+| 11434 | Ollama (optional) | starts with Windows |
+
+Only one program can hold port 8000. If another app (for example OpenJarvis) is using it, sign-in fails with "not the ULTRON backend". Either stop that app, or start ULTRON on another port and tell the frontend:
+
+```powershell
+# backend
+.\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8001
+# ultron-desktop-client\.env  (then restart npm run dev)
+VITE_NEXUS_BRIDGE_URL=http://127.0.0.1:8001/api/v1
+VITE_WS_BASE_URL=ws://127.0.0.1:8001
+```
+
+### 6. Common problems
+
+| What you see | Fix |
+|---|---|
+| "Core Connecting" never turns "Core Open", or sign-in says "not the ULTRON backend" | backend is not running, another program holds that port, or the port in the frontend `.env` is different (see section 5) |
+| Backend stops at start with a database error | LocalDB is not running: `sqllocaldb start MSSQLLocalDB`; check the driver name in `.env` |
+| Redis timeout or refused | `docker compose up -d redis`; start Docker Desktop first |
+| `npm run dev`: port 1420 in use | another copy is running; close it (the port is fixed because the desktop app expects it) |
+| All answers fail or are very slow | no API key or quota used up; add a key, or run Ollama for local models |
+| "Hold to talk" does nothing | allow the microphone for the app in Windows privacy settings |
 
 ---
 

@@ -20,6 +20,7 @@ import type { EngineWarmupSnapshot } from "../api/adminConfig";
 import { getVoicePreferences, saveVoicePreferences } from "../lib/voicePreferences";
 import { createTask, todayDateString, updateTask } from "../api/organizer";
 import { fetchInbox } from "../api/inbox";
+import { syncPrivacyLists } from "../api/privacy";
 import {
   reduceViewerState,
   handleRemoteTaskIntake,
@@ -1080,6 +1081,8 @@ export function NexusProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     disposed.current = false;
     void connectRef.current();
+    // The screen shield on this PC must know the owner's blocked apps from the first scan on.
+    if (session.user?.role === "admin") void syncPrivacyLists().catch(() => {});
     const heartbeat = window.setInterval(() => sendJsonRef.current({ type: "nexus.heartbeat" }), 20000);
     return () => {
       disposed.current = true;

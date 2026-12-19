@@ -54,7 +54,7 @@ class NexusTransport(ABC):
     ) -> bool:
         raise NotImplementedError
 
-    def cancel_pending(self) -> None:
+    def cancel_pending(self, user_id: str | None = None) -> None:
         pass
 
 
@@ -63,7 +63,7 @@ class MockNexusTransport(NexusTransport):
     def __init__(self) -> None:
         self.events: list[dict[str, Any]] = []
 
-    def cancel_pending(self) -> None:
+    def cancel_pending(self, user_id: str | None = None) -> None:
         pass
 
     async def send_to_user(
@@ -107,6 +107,7 @@ class WebSocketNexusTransport(NexusTransport):
     def __init__(self) -> None:
         self._pending_screens: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._pending_commands: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._pending_owner: dict[str, str] = {}  # request/command id -> user id
 
     async def send_to_user(
         self,
@@ -119,6 +120,11 @@ class WebSocketNexusTransport(NexusTransport):
         )
         try:
             event_type = str(event.get("type") or "")
+            if event_type == "nexus.command.requested":
+                command = event.get("command")
+                command_id = event.get("command_id") or (command.get("id") if isinstance(command, dict) else None)
+                if command_id:
+                    self._pending_owner[str(command_id)] = str(user_id)
             if event_type in {"nexus.command.requested", "nexus.screen.request"}:
                 sent = await websocket_manager.send_to_primary_client(
                     user_id,
@@ -147,6 +153,7 @@ class WebSocketNexusTransport(NexusTransport):
         loop = asyncio.get_running_loop()
         future: asyncio.Future[dict[str, Any]] = loop.create_future()
         self._pending_screens[request_id] = future
+        self._pending_owner[request_id] = str(user_id)
 
         try:
             await self.send_to_user(
@@ -160,6 +167,7 @@ class WebSocketNexusTransport(NexusTransport):
             return await asyncio.wait_for(future, timeout=timeout)
         finally:
             self._pending_screens.pop(request_id, None)
+            self._pending_owner.pop(request_id, None)
 
     def resolve_screen(
         self,
@@ -185,6 +193,7 @@ class WebSocketNexusTransport(NexusTransport):
             return await asyncio.wait_for(future, timeout=timeout)
         finally:
             self._pending_commands.pop(command_id, None)
+            self._pending_owner.pop(command_id, None)
 
     def resolve_command_result(
         self,
@@ -197,13 +206,14 @@ class WebSocketNexusTransport(NexusTransport):
             return True
         return False
 
-    def cancel_pending(self) -> None:
-        """Cancels all currently pending screen requests and command waits."""
-        for req_id, fut in list(self._pending_screens.items()):
-            if not fut.done():
-                fut.cancel()
-        self._pending_screens.clear()
-        for cmd_id, fut in list(self._pending_commands.items()):
-            if not fut.done():
-                fut.cancel()
-        self._pending_commands.clear()
+    def cancel_pending(self, user_id: str | None = None) -> None:
+        """Cancel pending screen requests and command waits, for one user or (no id) for everyone."""
+        for pending in (self._pending_screens, self._pending_commands):
+            for key, fut in list(pending.items()):
+                owner = self._pending_owner.get(key)
+                if user_id is not None and owner is not None and owner != str(user_id):
+                    continue
+                pending.pop(key, None)
+                self._pending_owner.pop(key, None)
+                if not fut.done():
+                    fut.cancel()

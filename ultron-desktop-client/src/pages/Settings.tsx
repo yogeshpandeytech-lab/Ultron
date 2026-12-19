@@ -14,7 +14,8 @@ import {
 import { Icon } from "../components/Icon";
 import { Modal } from "../components/Modal";
 import { useToast } from "../components/Toast";
-import { getPrivacySettings, savePrivacySettings, type AllowlistEntry } from "../desktop/uiScan";
+import { getPrivacySettings, type AllowlistEntry } from "../desktop/uiScan";
+import { storePrivacyLists, syncPrivacyLists, type PrivacyLists } from "../api/privacy";
 import {
   getPersonaSettings,
   updatePersonaSettings,
@@ -155,6 +156,7 @@ export function Settings() {
 
   // Privacy settings state
   const [privacy, setPrivacy] = useState(getPrivacySettings());
+  const [privacyLoaded, setPrivacyLoaded] = useState(false);
   const [newDeny, setNewDeny] = useState("");
   const [newAllow, setNewAllow] = useState("");
   const [systemAppOptions, setSystemAppOptions] = useState<{ value: string; label: string }[]>([
@@ -243,6 +245,7 @@ export function Settings() {
   const [newNoteText, setNewNoteText] = useState("");
 
   // Persona settings state
+  const [personaLoaded, setPersonaLoaded] = useState(false);
   const [persona, setPersona] = useState<PersonaSettings>({
     enabled: true,
     roast_level: 1,
@@ -360,10 +363,16 @@ export function Settings() {
     getPersonaSettings()
       .then((data) => {
         if (data) setPersona(data);
+        setPersonaLoaded(true);
       })
       .catch((e) => {
         console.error("Failed to fetch persona settings:", e);
+        setPersonaMsg("Persona settings failed to load. Reopen this page to try again.");
       });
+    syncPrivacyLists()
+      .then(setPrivacy)
+      .catch((e) => console.error("Failed to sync privacy lists:", e))
+      .finally(() => setPrivacyLoaded(true));
   }, []);
 
   const loadModels = useCallback(async () => {
@@ -497,19 +506,24 @@ export function Settings() {
     }
   };
 
+  const storePrivacy = (next: PrivacyLists) => {
+    setPrivacy(next);
+    storePrivacyLists(next).catch((e) =>
+      toast.push("error", errorMessage(e, "Saved on this PC only; the server did not take the list")),
+    );
+  };
+
   const addDeny = () => {
     const val = newDeny.trim().toLowerCase();
     if (!val || privacy.denylist.includes(val)) return;
     const updated = { ...privacy, denylist: [...privacy.denylist, val] };
-    savePrivacySettings(updated);
-    setPrivacy(updated);
+    storePrivacy(updated);
     setNewDeny("");
   };
 
   const removeDeny = (item: string) => {
     const updated = { ...privacy, denylist: privacy.denylist.filter((x) => x !== item) };
-    savePrivacySettings(updated);
-    setPrivacy(updated);
+    storePrivacy(updated);
   };
 
   const addAllow = () => {
@@ -520,8 +534,7 @@ export function Settings() {
     );
     if (exists) return;
     const updated = { ...privacy, allowlist: [...privacy.allowlist, { process: val }] };
-    savePrivacySettings(updated);
-    setPrivacy(updated);
+    storePrivacy(updated);
     setNewAllow("");
   };
 
@@ -534,8 +547,7 @@ export function Settings() {
           : (typeof target === "string" ? x.process !== target : x.process !== target.process)
       ),
     };
-    savePrivacySettings(updated);
-    setPrivacy(updated);
+    storePrivacy(updated);
   };
 
   const broadcastPresenceStatus = (next: PresenceStatus) => {
@@ -779,7 +791,7 @@ export function Settings() {
 
   useEffect(() => {
     if (tab === "models" && isAdmin && !discovered && !discovering) {
-      void discoverModels().then(setDiscovered).catch(() => {});
+      void discoverModels(false).then(setDiscovered).catch(() => {});
     }
   }, [tab, isAdmin, discovered, discovering]);
 
@@ -924,6 +936,31 @@ export function Settings() {
       prev.map((item) => (item.key === key ? { ...item, value: "", dirty: true, allow_clear: true } : item)),
     );
     setEnvMsg("");
+  };
+
+  const handleDeleteEnv = async (key: string, isNew: boolean) => {
+    if (isNew) {
+      // Not saved yet: just drop it from the list.
+      setEnvDrafts((prev) => prev.filter((item) => item.key !== key));
+      return;
+    }
+    if (!window.confirm(`Delete ${key} from .env? A backup is kept in .env.bak.`)) return;
+    setEnvSaving(true);
+    setEnvError("");
+    try {
+      const res = await updateEnvConfig({}, [], [key]);
+      if (res.entries) setEnvDrafts(createEnvDrafts(res.entries));
+      else await loadEnv();
+      const msg = `Deleted ${key} from .env.`;
+      setEnvMsg(msg);
+      toast.push("ok", msg);
+    } catch (e) {
+      const msg = errorMessage(e, `Failed to delete ${key}`);
+      setEnvError(msg);
+      toast.push("error", msg);
+    } finally {
+      setEnvSaving(false);
+    }
   };
 
   const handleSaveEnv = async () => {
@@ -1485,6 +1522,25 @@ export function Settings() {
     }
   };
 
+  const handleRemoveSwarmAgent = async (agent: SwarmAgent) => {
+    if (!window.confirm(`Remove custom agent "${agent.name}"?`)) return;
+    setSwarmSaving(true);
+    setSwarmError("");
+    try {
+      const updated = swarmAgents.filter((a) => a.id !== agent.id);
+      const res = await saveSwarmAgents(updated);
+      setSwarmAgents(res.agents.length > 0 ? res.agents : updated);
+      setGovernor(res.governor);
+      toast.push("ok", `Removed ${agent.name}`);
+    } catch (e) {
+      const msg = errorMessage(e, `Failed to remove ${agent.name}`);
+      setSwarmError(msg);
+      toast.push("error", msg);
+    } finally {
+      setSwarmSaving(false);
+    }
+  };
+
   const handleRunSwarmGoal = async (e: FormEvent) => {
     e.preventDefault();
     const goal = swarmGoalInput.trim();
@@ -1966,7 +2022,7 @@ export function Settings() {
                 value={newDeny}
                 onChange={(e) => setNewDeny(e.target.value)}
               />
-              <button className="primary" onClick={addDeny}>
+              <button className="primary" onClick={addDeny} disabled={!privacyLoaded}>
                 Add
               </button>
             </div>
@@ -2021,7 +2077,7 @@ export function Settings() {
                 value={newAllow}
                 onChange={(e) => setNewAllow(e.target.value)}
               />
-              <button className="primary" onClick={addAllow}>
+              <button className="primary" onClick={addAllow} disabled={!privacyLoaded}>
                 Add
               </button>
             </div>
@@ -2073,7 +2129,7 @@ export function Settings() {
                 Customize {BRAND.appName}'s personality, humor level, language preference, and working banter.
               </p>
             </div>
-            <button className="ghost danger" onClick={handleResetTone} title="Emergency reset to roast 0">
+            <button className="ghost danger" onClick={handleResetTone} disabled={!personaLoaded} title="Emergency reset to roast 0">
               Reset Tone
             </button>
           </div>
@@ -2093,6 +2149,8 @@ export function Settings() {
             any time during chat or live voice to immediately lock {BRAND.appName} into serious mode (roast level 0).
           </div>
 
+          {/* Locked until the stored settings arrive, so a quick click is not overwritten by them */}
+          <fieldset disabled={!personaLoaded} style={{ border: "none", margin: 0, padding: 0, minWidth: 0 }}>
           {/* Quick Character Mode Presets */}
           <div style={{ marginBottom: "1.25rem" }}>
             <label style={{ display: "block", fontWeight: 600, marginBottom: "0.45rem" }}>
@@ -2239,6 +2297,7 @@ export function Settings() {
               </span>
             )}
           </div>
+          </fieldset>
         </div>
       )}
 
@@ -2379,15 +2438,19 @@ export function Settings() {
                         <label className="timeout-field small muted">
                           <span>Timeout</span>
                           <input
+                            // Not bound to the saved value, so the box can be emptied while typing a new number.
+                            key={`${activePipeline}-${entry.provider}-${entry.model}-${idx}`}
                             type="number"
                             min={1}
                             max={300}
-                            value={entry.timeout_seconds ?? 25}
+                            defaultValue={entry.timeout_seconds ?? 25}
                             onChange={(e) => {
                               const val = Number(e.target.value);
-                              updateActiveChain((c) =>
-                                updateEntry(c, idx, { timeout_seconds: Number.isFinite(val) && val > 0 ? val : 25 }),
-                              );
+                              if (!e.target.value || !Number.isFinite(val) || val < 1 || val > 300) return;
+                              updateActiveChain((c) => updateEntry(c, idx, { timeout_seconds: val }));
+                            }}
+                            onBlur={(e) => {
+                              e.target.value = String(entry.timeout_seconds ?? 25);
                             }}
                           />
                           <span>s</span>
@@ -2667,6 +2730,17 @@ export function Settings() {
                             Clear
                           </button>
                         )}
+                        {(entry.is_custom || entry.is_new) && (
+                          <button
+                            type="button"
+                            className="ghost danger-btn"
+                            disabled={envSaving}
+                            onClick={() => void handleDeleteEnv(entry.key, Boolean(entry.is_new))}
+                            title="Remove this variable from .env"
+                          >
+                            Delete
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -2701,7 +2775,7 @@ export function Settings() {
                   <input type="checkbox" checked={newEnvSecret} onChange={(e) => setNewEnvSecret(e.target.checked)} />
                   <span className="small">Treat as masked secret</span>
                 </label>
-                <button type="submit" className="primary">+ Add Variable</button>
+                <button type="submit" className="primary" disabled={!envLoaded}>+ Add Variable</button>
               </div>
             </form>
           </div>
@@ -3372,7 +3446,7 @@ export function Settings() {
                   type="button"
                   className={governor.global_halted ? "swarm-resume-btn" : "swarm-kill-btn"}
                   onClick={() => void handleHaltOrResume()}
-                  disabled={swarmSaving}
+                  disabled={swarmSaving || !swarmLoaded}
                 >
                   <Icon name={governor.global_halted ? "play" : "stop"} size={15} />{" "}
                   {governor.global_halted ? "RESUME AIs" : "HALT ALL AIs"}
@@ -3419,13 +3493,13 @@ export function Settings() {
                   <input
                     type="number"
                     min="0.1"
-                    step="0.5"
+                    step="0.1"
                     value={budgetInput}
                     onChange={(e) => setBudgetInput(e.target.value)}
                     aria-label="Daily budget USD"
                     style={{ width: "96px" }}
                   />
-                  <button type="submit" className="ghost" disabled={swarmSaving}>
+                  <button type="submit" className="ghost" disabled={swarmSaving || !swarmLoaded}>
                     Update Budget
                   </button>
                 </form>
@@ -3440,7 +3514,7 @@ export function Settings() {
                     type="button"
                     className={governor.privacy_mode === "balanced" ? "primary" : "ghost"}
                     onClick={() => void handlePrivacyModeChange("balanced")}
-                    disabled={swarmSaving}
+                    disabled={swarmSaving || !swarmLoaded}
                   >
                     Balanced
                   </button>
@@ -3448,7 +3522,7 @@ export function Settings() {
                     type="button"
                     className={governor.privacy_mode === "local_only" ? "primary" : "ghost"}
                     onClick={() => void handlePrivacyModeChange("local_only")}
-                    disabled={swarmSaving}
+                    disabled={swarmSaving || !swarmLoaded}
                   >
                     <Icon name="lock" size={14} /> Local-Only Lock
                   </button>
@@ -3475,7 +3549,7 @@ export function Settings() {
                 type="button"
                 className="ghost"
                 onClick={() => setShowAddAgentForm((v) => !v)}
-                disabled={swarmSaving}
+                disabled={swarmSaving || !swarmLoaded}
               >
                 {showAddAgentForm ? "Cancel" : "+ Add Custom A2A Agent"}
               </button>
@@ -3529,7 +3603,7 @@ export function Settings() {
                   </label>
                 </div>
                 <div className="row" style={{ marginTop: "10px" }}>
-                  <button type="submit" className="primary" disabled={swarmSaving}>
+                  <button type="submit" className="primary" disabled={swarmSaving || !swarmLoaded}>
                     Save Custom Agent
                   </button>
                 </div>
@@ -3568,11 +3642,22 @@ export function Settings() {
                         <input
                           type="checkbox"
                           checked={agent.enabled}
-                          disabled={swarmSaving}
+                          disabled={swarmSaving || !swarmLoaded}
                           onChange={() => void handleToggleSwarmAgent(agent)}
                         />
                         <span className="small">{agent.enabled ? "Enabled" : "Disabled"}</span>
                       </label>
+                      {agent.is_custom && (
+                        <button
+                          type="button"
+                          className="ghost danger-btn"
+                          onClick={() => void handleRemoveSwarmAgent(agent)}
+                          disabled={swarmSaving || !swarmLoaded}
+                          title={`Remove ${agent.name}`}
+                        >
+                          <Icon name="trash" size={14} />
+                        </button>
+                      )}
                     </div>
 
                     {agent.description && <p className="muted small" style={{ margin: 0 }}>{agent.description}</p>}

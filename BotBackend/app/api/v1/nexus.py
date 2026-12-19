@@ -497,6 +497,8 @@ async def nexus_websocket(
     )
     auth_watchdog: asyncio.Task | None = None
     fallback_token = None
+    # Declared before the try: the finally block reads it even when setup fails early.
+    early_transcriber: EarlyTranscriber | None = None
     try:
         client_id = websocket.query_params.get("client_id", str(uuid4()))
         await _repository.set_client_status(
@@ -538,7 +540,6 @@ async def nexus_websocket(
         await websocket.send_json({"type": "nexus.connected"})
         audio_buffer = bytearray()
         early_pcm_buffer = bytearray()
-        early_transcriber: EarlyTranscriber | None = None
         audio_recording = False
         audio_filename = "audio.webm"
         active_voice_task: asyncio.Task | None = None
@@ -1309,7 +1310,12 @@ async def nexus_websocket(
                         try:
                             await websocket_manager.send_to_user(
                                 user_id,
-                                {"type": "nexus.task.failed", "error": str(e)},
+                                {
+                                    "type": "nexus.task.failed",
+                                    "plan_id": confirm_plan_id,
+                                    "error": str(e),
+                                    "message": str(e),
+                                },
                                 channel="nexus",
                             )
                         except Exception:

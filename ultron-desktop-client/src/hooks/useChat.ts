@@ -156,6 +156,8 @@ function useChatController(): ChatContextValue {
   const [hasMore, setHasMore] = useState(initialData.needsInitialSql);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
+  // Bumped when the user leaves the current chat, so a history load still under way is thrown away.
+  const historyEpoch = useRef(0);
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
 
@@ -434,6 +436,10 @@ function useChatController(): ChatContextValue {
   }, []);
 
   const newConversation = useCallback(() => {
+    historyEpoch.current += 1;
+    setLoadingHistory(false);
+    setHistoryPage(0);
+    setHasMore(false);
     // Reuse current empty top session if user clicks New Chat twice in a row
     if (messages.length === 0) return;
     const fresh = createEmptySessionRecord();
@@ -441,8 +447,6 @@ function useChatController(): ChatContextValue {
     activeSessionIdRef.current = fresh.id;
     setActiveSessionId(fresh.id);
     setMessages([]);
-    setHistoryPage(0);
-    setHasMore(false);
     setSessions((prev) => {
       const updated = [fresh, ...prev];
       saveStoredSessions(updated);
@@ -455,6 +459,8 @@ function useChatController(): ChatContextValue {
       if (sessionId === activeSessionIdRef.current) return;
       const found = sessions.find((s) => s.id === sessionId);
       if (!found) return;
+      historyEpoch.current += 1;
+      setLoadingHistory(false);
       localStorage.setItem(CONV_KEY, found.id);
       activeSessionIdRef.current = found.id;
       setActiveSessionId(found.id);
@@ -502,10 +508,12 @@ function useChatController(): ChatContextValue {
   const loadHistory = useCallback(
     async (forceSqlImport = false) => {
       if (loadingHistory || (!hasMore && !forceSqlImport)) return;
+      const epoch = historyEpoch.current;
       setLoadingHistory(true);
       try {
         const next = historyPage + 1;
         const page = await fetchHistory(next, 30);
+        if (epoch !== historyEpoch.current) return;
         const older: ChatMessage[] = page.items
           .map((i) => ({
             id: `h-${i.id}`,
@@ -527,9 +535,9 @@ function useChatController(): ChatContextValue {
         setHistoryPage(next);
         setHasMore(next < page.total_pages);
       } catch {
-        setHasMore(false);
+        if (epoch === historyEpoch.current) setHasMore(false);
       } finally {
-        setLoadingHistory(false);
+        if (epoch === historyEpoch.current) setLoadingHistory(false);
       }
     },
     [hasMore, historyPage, loadingHistory, syncSessionMessages],

@@ -167,3 +167,9 @@ def test_describe_masking():
     assert "otp" in desc.lower()
     assert "ABCDE1234F" not in desc
     assert "123456" not in desc
+
+
+def test_labels_ending_in_digits_are_not_one_time_codes():
+    assert mask_secrets("The warehouse code is BLUE-4471.")[0] == "The warehouse code is BLUE-4471."
+    assert mask_secrets("Your code is 4471")[0] == "Your code is [REDACTED_OTP]"
+    assert mask_secrets("Your verification code is: 447192")[0] == "Your verification code is: [REDACTED_OTP]"

@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from pathlib import Path
@@ -66,6 +67,24 @@ def is_important_notification(app: str, title: str, body: str) -> bool:
     return any(kw in combined for kw in _IMPORTANT_KEYWORDS)
 
 
+# Windows reports some apps by package id ("ScreenSketch_8wekyb3d8bbwe"); show people the app's name.
+_PACKAGE_SUFFIX = re.compile(r"_[a-z0-9]{13}$")
+_FRIENDLY_APP_NAMES = {"screensketch": "Snipping Tool", "backgroundaccess": "Windows"}
+
+
+def friendly_app_name(raw: object) -> str:
+    name = _PACKAGE_SUFFIX.sub("", str(raw or "").strip())
+    name = name.removeprefix("Microsoft.").replace("_", " ").strip()
+    return _FRIENDLY_APP_NAMES.get(name.lower().replace(" ", ""), name)
+
+
+def _with_friendly_apps(items: list) -> list:
+    for item in items:
+        if isinstance(item, dict) and item.get("app"):
+            item["app"] = friendly_app_name(item["app"])
+    return items
+
+
 def _load_state() -> dict:
     with _LOCK:
         if not _STATE_FILE.exists():
@@ -74,8 +93,8 @@ def _load_state() -> dict:
             data = json.loads(_STATE_FILE.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 return {
-                    "notifications": list(data.get("notifications") or []),
-                    "drafts": list(data.get("drafts") or []),
+                    "notifications": _with_friendly_apps(list(data.get("notifications") or [])),
+                    "drafts": _with_friendly_apps(list(data.get("drafts") or [])),
                 }
         except Exception as exc:
             logger.debug("Failed to load inbox_state.json: %s", exc)
@@ -248,6 +267,8 @@ async def analyze_notification_deep(
     except Exception as exc:
         logger.debug("Deep notification LLM fallback used: %s", exc)
 
+    # The models took a while: work on the state as it is now, or newer notifications would be lost.
+    state = _load_state()
     # Ensure a pending draft exists/updates for quick approve-and-send
     linked_draft = None
     for d in state["drafts"]:
@@ -256,6 +277,8 @@ async def analyze_notification_deep(
             d["importance"] = importance
             d["importance_score"] = score
             d["analysis_summary"] = summary
+            if d.get("status") == "dismissed":  # the user asked again, so show it again
+                d["status"] = "pending"
             linked_draft = d
             break
 

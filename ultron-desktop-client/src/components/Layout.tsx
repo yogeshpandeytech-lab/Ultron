@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { Suspense, useEffect, useState } from "react";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../AuthContext";
 import { useNexus } from "../hooks/NexusProvider";
 import { StatusPill, type Tone } from "./StatusPill";
@@ -9,6 +9,7 @@ import { VaultUnlockModal } from "./VaultUnlockModal";
 import { PresenceWatcher } from "./PresenceWatcher";
 import { TaskPromptModal } from "./TaskPromptModal";
 import { BRAND } from "../lib/brand";
+import { ErrorBoundary } from "./ErrorBoundary";
 
 const NAV: { to: string; label: string; icon: IconName; admin?: boolean }[] = [
   { to: "/", label: "Home", icon: "home" },
@@ -28,6 +29,7 @@ export function Layout() {
   const { user, signOut } = useAuth();
   const nexus = useNexus();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const tone: Tone = nexus.link === "open" ? "ok" : nexus.link === "connecting" ? "warn" : "bad";
   const [isVaultUnlocked, setIsVaultUnlocked] = useState(false);
   const [unlockModalOpen, setUnlockModalOpen] = useState(false);
@@ -167,7 +169,11 @@ export function Layout() {
           </div>
         )}
         <div className="page-body">
-          <Outlet />
+          <ErrorBoundary key={pathname}>
+          <Suspense fallback={<div className="muted" role="status">Loading…</div>}>
+            <Outlet />
+          </Suspense>
+        </ErrorBoundary>
         </div>
       </main>
 

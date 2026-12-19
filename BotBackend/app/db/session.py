@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 
 import pyodbc
@@ -16,7 +17,7 @@ async def _configure_pyodbc_connection(conn: pyodbc.Connection) -> None:
 
 engine = create_async_engine(
     settings.MSSQL_DATABASE_URL,
-    echo=settings.DEBUG,
+    echo=settings.SQL_ECHO,
     future=True,
     pool_size=10,
     max_overflow=20,
@@ -35,3 +36,24 @@ async def get_db() -> AsyncIterator[AsyncSession]:
         except Exception:
             await session.rollback()
             raise
+
+
+_DEADLOCK_CODE = "40001"
+
+
+async def read_with_deadlock_retry(session: AsyncSession, statement, attempts: int = 3):
+    """Run a read-only query, trying again when SQL Server picks it as a deadlock victim.
+
+    A read that collides with a contact being saved at the same moment is cancelled by SQL Server;
+    the same read a moment later succeeds, so the user should not see an error for it.
+    """
+    from sqlalchemy.exc import DBAPIError
+
+    for attempt in range(1, attempts + 1):
+        try:
+            return await session.execute(statement)
+        except DBAPIError as exc:
+            if _DEADLOCK_CODE not in str(exc.orig) or attempt == attempts:
+                raise
+            await session.rollback()
+            await asyncio.sleep(0.1 * attempt)

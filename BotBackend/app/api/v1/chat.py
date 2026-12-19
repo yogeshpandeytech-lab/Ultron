@@ -48,6 +48,9 @@ async def send_message(
     request: Request,
 ):
     token_user_id = get_user_id_from_bearer(request)
+    if not token_user_id and str(payload.user_id).strip().isdigit():
+        # Numeric ids are real accounts; without a token anyone could chat as the owner.
+        raise UnauthorizedError("Not authenticated")
     effective_user_id = token_user_id or payload.user_id
     if effective_user_id and str(effective_user_id).isdigit():
         user_repo = UserRepository(db)
@@ -392,6 +395,9 @@ async def send_message_websocket(
                     )
                 )
 
+            except WebSocketDisconnect:
+                raise  # the user closed the page mid-answer: nothing failed, and nobody is left to tell
+
             except Exception:
 
                 logger.exception(
@@ -472,14 +478,13 @@ async def get_user_chat_history_endpoint(
     user_id: int | None = Query(default=None),
     email: str | None = Query(default=None),
 ):
-    target_user_id = user_id
     token_user_id = get_user_id_from_bearer(request)
+    target_user_id: int | None = None
     if token_user_id and str(token_user_id).isdigit():
         target_user_id = int(token_user_id)
-    elif email:
-        user_obj = await UserRepository(db).get_by_email(email)
-        if user_obj:
-            target_user_id = user_obj.id
+    elif user_id is not None or email:
+        # Chat history is private: the id or email alone does not prove who is asking.
+        raise UnauthorizedError("Not authenticated")
 
     if not target_user_id:
         return ResponseHandler.success(

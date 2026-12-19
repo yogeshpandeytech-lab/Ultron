@@ -9,6 +9,7 @@ import {
   normalizeSwarmAgent,
   normalizeSwarmRunResult,
   normalizeSwarmState,
+  toAgentCard,
   toggleSwarmAgent,
   upsertSwarmAgent,
 } from "../src/api/swarmGovernor.ts";
@@ -83,6 +84,17 @@ console.log("Running AI Swarm & Governor UI unit tests in tests/swarmGovernorUi.
 
   const forced = toggleSwarmAgent(toggled, "researcher", false);
   assert.strictEqual(forced.find((a) => a.id === "researcher")?.enabled, false);
+
+  // The backend's own card format must survive a round trip, or toggling one agent toggles or loses them all.
+  const card = {
+    agent_id: "researcher", name: "R", description: "d", skills: ["rag"], model_pipeline: "chat", is_cloud: true,
+    enabled: true, endpoint_url: null, api_key_env: null, estimated_cost_usd: 0.01,
+  };
+  const parsed = normalizeSwarmAgent(card);
+  assert.strictEqual(parsed.id, "researcher");
+  assert.strictEqual(parsed.is_custom, false);
+  assert.strictEqual(parsed.execution_mode, "cloud");
+  assert.deepStrictEqual(toAgentCard(parsed), card);
 
   const custom = normalizeSwarmAgent({
     id: "sec_auditor",

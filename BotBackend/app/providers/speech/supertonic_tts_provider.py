@@ -9,10 +9,13 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+from functools import lru_cache
 from threading import Lock
 from typing import Any
 
 from app.core.exceptions import ProviderError, ProviderResponseError
+
+from app.utils.hinglish_speech import hinglish_to_devanagari
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +36,12 @@ def _parse_model_and_voice(model_spec: str | None, default_voice: str = "M1") ->
 
 def _is_devanagari(text: str) -> bool:
     return any("\u0900" <= ch <= "\u097f" for ch in (text or ""))
+
+
+@lru_cache(maxsize=2)
+def get_supertonic_provider(model: str) -> SupertonicTTSProvider:
+    """One loaded model per process: loading takes about five seconds."""
+    return SupertonicTTSProvider(model=model)
 
 
 class SupertonicTTSProvider:
@@ -92,9 +101,13 @@ class SupertonicTTSProvider:
         clean = (text or "").strip()
         if not clean:
             return b""
-        lang = (language or ("hi" if _is_devanagari(clean) else "en")).strip().lower()
-        if len(lang) > 2 and "-" in lang:
-            lang = lang.split("-", 1)[0]
+        clean = hinglish_to_devanagari(clean)
+        lang = (language or "").strip().lower().split("-", 1)[0]
+        if _is_devanagari(clean):
+            lang = "hi"
+        elif len(lang) != 2 or lang == "hi":
+            # Callers also pass names such as "english" or "hinglish"; text without any Hindi is English.
+            lang = "en"
 
         tts = self._load()
         style = self._get_style(self.voice_name)

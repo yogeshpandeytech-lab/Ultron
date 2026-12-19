@@ -255,8 +255,8 @@ class EngineWarmupService:
 
         if kind == "_tts":
             if entry.provider == "supertonic":
-                from app.providers.speech.supertonic_tts_provider import SupertonicTTSProvider
-                st = SupertonicTTSProvider(model=entry.model or "supertonic-3")
+                from app.providers.speech.supertonic_tts_provider import get_supertonic_provider
+                st = get_supertonic_provider(entry.model or "supertonic-3")
                 try:
                     msg = await asyncio.to_thread(st.warm_up)
                     return "ready", msg

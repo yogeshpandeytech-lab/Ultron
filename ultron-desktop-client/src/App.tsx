@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, useEffect, useState, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider, useAuth } from "./AuthContext";
 import { NexusProvider } from "./hooks/NexusProvider";
@@ -7,22 +7,24 @@ import { Layout } from "./components/Layout";
 import { Login } from "./pages/Login";
 import { ForgotPassword } from "./pages/ForgotPassword";
 import { ResetPassword } from "./pages/ResetPassword";
-import { Home } from "./pages/Home";
-import { Chat } from "./pages/Chat";
-import { Knowledge } from "./pages/Knowledge";
-import { Inbox } from "./pages/Inbox";
-import { Contacts } from "./pages/Contacts";
 import { ToastProvider } from "./components/Toast";
 import { applyTheme, getTheme } from "./lib/theme";
-import { Console } from "./pages/Console";
-import { Tasks } from "./pages/Tasks";
-import { Settings } from "./pages/Settings";
-import { Admin } from "./pages/Admin";
-import { Devices } from "./pages/Devices";
-import { Remote } from "./pages/Remote";
 import { Widget } from "./pages/Widget";
 import { SpotlightBar } from "./components/SpotlightBar";
 import { windowLabel } from "./lib/tauri";
+
+// Signed-in pages load on first visit so the login screen and app shell start fast.
+const Home = lazy(() => import("./pages/Home").then((m) => ({ default: m.Home })));
+const Chat = lazy(() => import("./pages/Chat").then((m) => ({ default: m.Chat })));
+const Knowledge = lazy(() => import("./pages/Knowledge").then((m) => ({ default: m.Knowledge })));
+const Inbox = lazy(() => import("./pages/Inbox").then((m) => ({ default: m.Inbox })));
+const Contacts = lazy(() => import("./pages/Contacts").then((m) => ({ default: m.Contacts })));
+const Console = lazy(() => import("./pages/Console").then((m) => ({ default: m.Console })));
+const Tasks = lazy(() => import("./pages/Tasks").then((m) => ({ default: m.Tasks })));
+const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m.Settings })));
+const Admin = lazy(() => import("./pages/Admin").then((m) => ({ default: m.Admin })));
+const Devices = lazy(() => import("./pages/Devices").then((m) => ({ default: m.Devices })));
+const Remote = lazy(() => import("./pages/Remote").then((m) => ({ default: m.Remote })));
 
 /** Guards authenticated routes and activates the persistent Nexus WebSocket uplink. */
 function RequireAuth({ children }: { children: ReactNode }) {

@@ -23,6 +23,9 @@ ACTION_POLICY_TIERS: dict[str, tuple[NexusRisk, bool, bool]] = {
     "system.lock": (NexusRisk.SENSITIVE, True, False),
     "system.shell_exec": (NexusRisk.SENSITIVE, True, False),
     "code.exec": (NexusRisk.SENSITIVE, True, False),
+    # Hands work to Claude Code: always asks the user first.
+    "claude.delegate": (NexusRisk.DANGEROUS, True, False),
+    "recipe.system_report_teams": (NexusRisk.DANGEROUS, True, False),
     # Clipboard
     "clipboard.get": (NexusRisk.SAFE, False, False),
     "clipboard.set": (NexusRisk.SAFE, False, False),
@@ -40,6 +43,7 @@ ACTION_POLICY_TIERS: dict[str, tuple[NexusRisk, bool, bool]] = {
     "background.type": (NexusRisk.SAFE, False, False),
     "background.scroll": (NexusRisk.SAFE, False, False),
     "uia.invoke": (NexusRisk.SAFE, False, False),
+    "ui.step": (NexusRisk.SAFE, False, False),
     "screen.capture_private": (NexusRisk.SAFE, False, False),
     # Web & Browser
     "web.search": (NexusRisk.SAFE, False, False),
@@ -148,9 +152,17 @@ class NexusPolicyService:
                 raise NexusPolicyError("system.shell_exec requires a non-empty command")
 
         elif action.action == "system.volume":
+            level = params.get("level")
+            if isinstance(level, str) and level.strip().rstrip("%").isdigit():
+                level = int(level.strip().rstrip("%"))
+            if isinstance(level, (int, float)) and not isinstance(level, bool):
+                params["level"] = max(0, min(100, int(level)))
+                params.setdefault("action", "set")
             act = params.get("action", "toggle_mute")
             if not isinstance(act, str):
                 raise NexusPolicyError("system.volume action must be a string")
+            if act.lower() == "set" and not isinstance(params.get("level"), int):
+                raise NexusPolicyError("system.volume 'set' requires a level between 0 and 100")
 
         # ====================================================
         # APP OPEN
@@ -249,6 +261,15 @@ class NexusPolicyService:
         # ====================================================
 
         elif action.action == "input.scroll":
+            # The catalog describes scroll as direction + amount; the desktop takes deltas.
+            if "delta_y" not in params and "delta_x" not in params:
+                try:
+                    amount = max(1, min(30, abs(int(params.get("amount") or 3))))
+                except (TypeError, ValueError):
+                    amount = 3
+                direction = str(params.get("direction") or "down").lower()
+                params["delta_y"] = {"up": amount, "down": -amount}.get(direction, 0)
+                params["delta_x"] = {"right": amount, "left": -amount}.get(direction, 0)
             dy = params.get("delta_y", 0)
             dx = params.get("delta_x", 0)
             if not isinstance(dy, int) or not isinstance(dx, int):

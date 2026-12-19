@@ -11,6 +11,7 @@ from app.persona.prompt import build_persona_prompt
 from app.persona.validator import validate_persona_output
 from app.prompts.user_query_res_prompt import USER_QUERY_SYSTEM_PROMPT
 from app.providers.llm.orchestrator import LLMOrchestrator
+from app.utils.llm_output import extract_json_object
 
 logger = logging.getLogger(__name__)
 
@@ -137,5 +138,7 @@ class AnswerService:
         try:
             return json.loads(cleaned)
         except json.JSONDecodeError:
-            logger.warning(f"Failed to parse JSON from LLM response: {cleaned[:200]}")
-            return None
+            recovered = extract_json_object(cleaned)
+            if recovered is None:
+                logger.warning(f"Failed to parse JSON from LLM response: {cleaned[:200]}")
+            return recovered

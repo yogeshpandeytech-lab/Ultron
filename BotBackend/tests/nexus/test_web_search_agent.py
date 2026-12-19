@@ -137,6 +137,7 @@ async def test_search_and_synthesize_with_mock():
 async def test_web_search_provider_relevance_filters_unrelated_rss():
     provider = WebSearchProvider()
     with (
+        patch.object(provider, "_fetch_groq_search", AsyncMock(return_value=("", []))),
         patch.object(provider, "_fetch_ddg_instant", AsyncMock(return_value=("", [], []))),
         patch.object(provider, "_fetch_ddg_html", AsyncMock(return_value=[])),
         patch.object(

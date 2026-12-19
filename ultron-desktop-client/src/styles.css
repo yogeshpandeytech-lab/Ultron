@@ -1727,7 +1727,13 @@ body.widget-body #root {
 .mcp-tool-chip:hover {
   border-color: var(--accent);
 }
+/* `.row input` gives inputs flex: 1 and min-width: 150px, which squeezed the tool name to zero. */
+.mcp-tool-chip .row input[type="checkbox"] {
+  flex: none;
+  min-width: 0;
+}
 .mcp-tool-chip-title {
+  min-width: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   font-weight: 600;
@@ -2258,7 +2264,7 @@ body.widget-body #root {
 .presence-gate-hud {
   position: fixed;
   right: 20px;
-  bottom: 20px;
+  bottom: 104px; /* clear of the chat box, so a message can still be typed and sent */
   width: min(420px, calc(100vw - 32px));
   z-index: 95;
   background: linear-gradient(155deg, rgba(16, 22, 38, 0.96), rgba(10, 14, 26, 0.96));
@@ -2767,7 +2773,9 @@ body.widget-body #root {
 }
 
 @media (max-width: 1120px) {
-  .cc-main-grid { grid-template-columns: 1fr; }
+  /* minmax(0, …): a plain 1fr grows to fit the wide pipeline rail and pushes the page sideways. */
+  .cc-main-grid { grid-template-columns: minmax(0, 1fr); }
+  .cc-left-col, .cc-right-col { min-width: 0; }
 }
 
 .cc-left-col {
@@ -3270,3 +3278,14 @@ body.widget-body #root {
   box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
 }
 
+/* Phones: stack each gauge above its text so labels and values are not clipped. */
+@media (max-width: 480px) {
+  .hud-telemetry-card { flex-direction: column; align-items: flex-start; }
+  .hud-telemetry-meta { width: 100%; }
+}
+
+/* Narrow screens: let the pairing button drop below its code input. */
+@media (max-width: 480px) {
+  .pairing-form { flex-wrap: wrap; }
+  .pairing-form .code-input { flex: 1 1 100%; min-width: 0; }
+}

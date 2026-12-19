@@ -12,6 +12,9 @@ export interface SwarmAgent {
   description?: string;
   capabilities: string[];
   is_custom?: boolean;
+  model_pipeline?: string;
+  api_key_env?: string;
+  estimated_cost_usd?: number;
 }
 
 export interface AuditLedgerEntry {
@@ -177,21 +180,21 @@ export function normalizePrivacyMode(value: unknown): PrivacyMode {
 
 export function normalizeSwarmAgent(raw: unknown): SwarmAgent {
   const rec = asRecord(raw) ?? {};
-  const id = asNonEmptyString(rec.id, asNonEmptyString(rec.role, "custom_agent"))
+  const id = asNonEmptyString(rec.id ?? rec.agent_id, asNonEmptyString(rec.role, "custom_agent"))
     .toLowerCase()
     .replace(/\s+/g, "_");
   const role = asNonEmptyString(rec.role, id);
   const name = asNonEmptyString(rec.name, role.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()));
-  const capabilities = Array.isArray(rec.capabilities)
-    ? rec.capabilities.map((c) => String(c).trim()).filter(Boolean)
-    : [];
+  const rawSkills = rec.capabilities ?? rec.skills;
+  const capabilities = Array.isArray(rawSkills) ? rawSkills.map((c) => String(c).trim()).filter(Boolean) : [];
+  const cloudFlag = typeof rec.is_cloud === "boolean" ? (rec.is_cloud ? "cloud" : "local") : undefined;
 
   return {
     id,
     name,
     role,
     enabled: typeof rec.enabled === "boolean" ? rec.enabled : true,
-    execution_mode: normalizeExecutionMode(rec.execution_mode ?? rec.mode ?? rec.runtime, rec.local),
+    execution_mode: normalizeExecutionMode(rec.execution_mode ?? rec.mode ?? rec.runtime ?? cloudFlag, rec.local),
     model: asNonEmptyString(rec.model) || undefined,
     endpoint_url: asNonEmptyString(rec.endpoint_url ?? rec.url) || undefined,
     description: asNonEmptyString(rec.description) || undefined,
@@ -200,6 +203,25 @@ export function normalizeSwarmAgent(raw: unknown): SwarmAgent {
       typeof rec.is_custom === "boolean"
         ? rec.is_custom
         : !["coder", "researcher", "vision_operator", "verifier"].includes(id),
+    model_pipeline: asNonEmptyString(rec.model_pipeline) || undefined,
+    api_key_env: asNonEmptyString(rec.api_key_env) || undefined,
+    estimated_cost_usd: typeof rec.estimated_cost_usd === "number" ? rec.estimated_cost_usd : undefined,
+  };
+}
+
+/** The backend's agent card: it names these fields agent_id, skills and is_cloud. */
+export function toAgentCard(agent: SwarmAgent): Record<string, unknown> {
+  return {
+    agent_id: agent.id,
+    name: agent.name,
+    description: agent.description ?? "",
+    skills: agent.capabilities,
+    model_pipeline: agent.model_pipeline ?? "chat",
+    is_cloud: agent.execution_mode === "cloud",
+    enabled: agent.enabled,
+    endpoint_url: agent.endpoint_url ?? null,
+    api_key_env: agent.api_key_env ?? null,
+    estimated_cost_usd: agent.estimated_cost_usd ?? 0,
   };
 }
 
@@ -389,7 +411,7 @@ export async function getSwarmState(): Promise<SwarmStateResponse> {
 
 export async function saveSwarmAgents(agents: SwarmAgent[]): Promise<SwarmStateResponse> {
   const { api, unwrap } = await getClient();
-  const { data } = await api.put("/admin/swarm/agents", { agents });
+  const { data } = await api.put("/admin/swarm/agents", { agents: agents.map(toAgentCard) });
   return normalizeSwarmState(unwrap(data));
 }
 

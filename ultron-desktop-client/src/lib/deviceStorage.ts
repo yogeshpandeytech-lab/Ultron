@@ -71,6 +71,24 @@ async function idbSet(key: string, value: string): Promise<void> {
   });
 }
 
+/** Returns the stored value, or stores `fresh` and returns it. One transaction, so two callers at once get the same value. */
+async function idbGetOrCreate(key: string, fresh: string): Promise<string> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, "readwrite");
+    const store = tx.objectStore(STORE_NAME);
+    let value = fresh;
+    const req = store.get(key);
+    req.onsuccess = () => {
+      if (req.result) value = req.result as string;
+      else store.put(fresh, key);
+    };
+    tx.oncomplete = () => resolve(value);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
 async function idbDelete(key: string): Promise<void> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
@@ -148,11 +166,7 @@ export async function getLocalDeviceId(): Promise<string> {
     }
   }
 
-  const existing = await idbGet("local_device_id");
-  if (existing) return existing;
-  const generated = `${isTauri() ? "ultron-win" : "ultron-web"}-${crypto.randomUUID().slice(0, 8)}`;
-  await idbSet("local_device_id", generated);
-  return generated;
+  return idbGetOrCreate("local_device_id", `${isTauri() ? "ultron-win" : "ultron-web"}-${crypto.randomUUID().slice(0, 8)}`);
 }
 
 /**
@@ -168,9 +182,5 @@ export async function getControllerDeviceId(): Promise<string> {
     }
   }
 
-  const existing = await idbGet("controller_device_id");
-  if (existing) return existing;
-  const generated = `nexus-ctrl-${crypto.randomUUID().slice(0, 8)}`;
-  await idbSet("controller_device_id", generated);
-  return generated;
+  return idbGetOrCreate("controller_device_id", `nexus-ctrl-${crypto.randomUUID().slice(0, 8)}`);
 }

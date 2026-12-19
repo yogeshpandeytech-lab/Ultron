@@ -1,12 +1,37 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import re
 from typing import Any, Callable, Coroutine
 
 from app.nexus.domain.enums import NexusRisk
 
 logger = logging.getLogger(__name__)
+
+
+_COMMON_WORDS = frozenset(
+    "the and for with from that this what how are you can use using then into all any not get tool tools mcp please"
+    " mujhe karo kro kar mera meri mere hai hain".split()
+)
+
+
+def readable_mcp_result(result: Any) -> Any:
+    """Plugins answer with a list of content parts; put their text where the task loop looks for it."""
+    if not isinstance(result, dict):
+        return result
+    parts = [p.get("text") for p in result.get("content") or [] if isinstance(p, dict) and p.get("text")]
+    text = "\n".join(str(p) for p in parts).strip()
+    if not text and result.get("structuredContent") is not None:
+        text = json.dumps(result["structuredContent"], ensure_ascii=False, default=str)
+    out = dict(result)
+    if text:
+        out.setdefault("text", text)
+    if result.get("isError"):
+        out["ok"] = False
+        out["error"] = text[:500] or "The plugin reported an error"
+    return out
 
 
 class NexusCommandRegistry:
@@ -129,7 +154,7 @@ class NexusCommandRegistry:
             wire_name = tool["wire_name"]
 
             async def _exec_mcp(_wn: str = wire_name, _mgr: Any = mcp_manager, **kwargs: Any) -> Any:
-                return await _mgr.call_tool(_wn, kwargs)
+                return readable_mcp_result(await _mgr.call_tool(_wn, kwargs))
 
             self.register(
                 wire_name,
@@ -181,7 +206,7 @@ class NexusCommandRegistry:
             })
         return tools
 
-    def build_strategy_prompt(self, *, include_mcp: bool = True) -> str:
+    def build_strategy_prompt(self, *, include_mcp: bool = True, goal: str = "") -> str:
         """
         Builds a structured capability & strategy guide so the LLM knows every available
         execution method (FastRouter, CLI/PowerShell, App Catalog, CodeAgent, Win32 UIA,
@@ -222,10 +247,62 @@ class NexusCommandRegistry:
             "",
             "Registered Tools:",
         ]
+        # MCP servers can bring dozens of tools; list them by name only so the
+        # prompt stays small enough for free-tier per-minute token limits.
+        mcp_by_server: dict[str, list[str]] = {}
         for cmd in self._commands.values():
+            args = ", ".join(list(((cmd.get("parameters_schema") or {}).get("properties") or {}))[:6])
+            if cmd.get("source") == "mcp":
+                desc = str(cmd.get("description") or "")
+                server = desc[5:desc.index("]")] if desc.startswith("[MCP:") and "]" in desc else "mcp"
+                mcp_by_server.setdefault(server, []).append(f"{cmd['name']}({args})")
+                continue
             desc = str(cmd.get("description") or "").strip().replace("\n", " ")[:110]
-            strategy_lines.append(f"- {cmd['name']} [{cmd['risk']}]: {desc}")
+            strategy_lines.append(f"- {cmd['name']}({args}) [{cmd['risk']}]: {desc}")
+        if mcp_by_server:
+            strategy_lines.append("")
+            strategy_lines.append(
+                "MCP tools = plugins the user added (call by exact name; ones that change something ask the user first):"
+            )
+            strategy_lines.extend(self._plugin_tools_for(goal))
+            for server, names in mcp_by_server.items():
+                shown = names[:25]
+                more = f" …+{len(names) - len(shown)} more" if len(names) > len(shown) else ""
+                strategy_lines.append(f"- {server}: " + "; ".join(shown) + more)
+        if include_mcp:
+            from app.services.mcp_manager import get_mcp_manager
+
+            down = [sid for sid, st in get_mcp_manager().list_statuses().items() if st.get("error")]
+            if down:
+                strategy_lines.append("Plugins added but NOT connected now (do not call them): " + ", ".join(down))
         return "\n".join(strategy_lines)
+
+    def _plugin_tools_for(self, goal: str, limit: int = 8) -> list[str]:
+        """Full details of the plugin tools whose name or description fits the goal."""
+        words = {w for w in re.findall(r"[a-z0-9]{3,}", (goal or "").lower()) if w not in _COMMON_WORDS}
+        if not words:
+            return []
+        scored = []
+        for cmd in self._commands.values():
+            if cmd.get("source") != "mcp":
+                continue
+            name_words = set(re.findall(r"[a-z0-9]{3,}", cmd["name"].lower().replace("_", " ")))
+            desc_words = set(re.findall(r"[a-z0-9]{3,}", str(cmd.get("description") or "").lower()))
+            score = 3 * len(words & name_words) + len(words & desc_words)
+            if score >= 2:
+                scored.append((score, cmd))
+        lines = []
+        for _, cmd in sorted(scored, key=lambda s: -s[0])[:limit]:
+            schema = cmd.get("parameters_schema") or {}
+            required = set(schema.get("required") or [])
+            args = ", ".join(
+                f"{k}:{(v or {}).get('type', 'any') if isinstance(v, dict) else 'any'}{'' if k in required else '?'}"
+                for k, v in list((schema.get("properties") or {}).items())[:8]
+            )
+            desc = " ".join(str(cmd.get("description") or "").split())[:160]
+            asks = " (asks user first)" if cmd.get("requires_confirmation") else ""
+            lines.append(f"* FITS THIS GOAL: {cmd['name']}({args}){asks} - {desc}")
+        return lines
 
     def register_handler(self, name: str, handler: Callable[..., Any]) -> None:
         """Attaches or overrides an execution handler for an existing tool."""
@@ -285,6 +362,19 @@ def build_default_registry() -> NexusCommandRegistry:
     registry.register(
         "system.info",
         description="Get CPU, memory, disk, OS, and real-time hardware telemetry",
+        risk=NexusRisk.SAFE,
+        requires_confirmation=False,
+        requires_screenshot=False,
+        parameters_schema={
+            "type": "object",
+            "properties": {},
+            "required": [],
+        },
+    )
+
+    registry.register(
+        "system.battery",
+        description="Get battery charge level and charging state",
         risk=NexusRisk.SAFE,
         requires_confirmation=False,
         requires_screenshot=False,
@@ -545,7 +635,7 @@ def build_default_registry() -> NexusCommandRegistry:
 
     registry.register(
         "web.search_agent",
-        description="Multi-step agentic web search: query decomposition, asynchronous page harvesting, and cited synthesis",
+        description="Web research with sources. depth=deep runs several searches, reads whole pages and writes a cited answer",
         risk=NexusRisk.SAFE,
         requires_confirmation=False,
         requires_screenshot=False,
@@ -693,6 +783,32 @@ def build_default_registry() -> NexusCommandRegistry:
         speed="medium",
         reliability="high",
         fallback_to=["system.shell_exec"],
+    )
+
+    async def _exec_claude_delegate(task: str = "", folder: str = "", confirmed: bool = False, **kwargs: Any) -> Any:
+        from app.nexus.application.claude_runner import get_claude_runner
+
+        return await get_claude_runner().run(task, folder or None, confirmed=confirmed)
+
+    registry.register(
+        "claude.delegate",
+        description=(
+            "Hand a coding or long writing task to Claude Code, which reads and edits files inside an "
+            "allowed project folder (no shell commands). Always asks the user first."
+        ),
+        requires_screenshot=False,
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "What Claude should do, in plain words"},
+                "folder": {"type": "string", "description": "Project folder to work in (must be an allowed folder)"},
+            },
+            "required": ["task"],
+        },
+        handler=_exec_claude_delegate,
+        when_to_use="User asks to have Claude do something, or a coding/refactor/bug-fix task inside a project folder",
+        speed="slow",
+        reliability="high",
     )
 
     registry.register_handler("web.search", _exec_web_search)
@@ -1000,6 +1116,14 @@ def build_default_registry() -> NexusCommandRegistry:
 
         return await asyncio.to_thread(uia_invoke_element, target_app=target_app, name=name, automation_id=automation_id, value=value)
 
+    async def _exec_ui_step(target_app: str, **kwargs: Any) -> dict[str, Any]:
+        from app.nexus.infrastructure.windows_ui_step import ui_step
+
+        known = ("do", "name", "role", "automation_id", "value", "expect", "expect_gone", "index", "timeout_s")
+        return await asyncio.to_thread(
+            ui_step, target_app=target_app, **{k: kwargs[k] for k in known if kwargs.get(k) is not None}
+        )
+
     async def _exec_capture_private(target_app: str, **kwargs: Any) -> dict[str, Any]:
         from app.nexus.infrastructure.windows_background import capture_private_window
 
@@ -1064,6 +1188,38 @@ def build_default_registry() -> NexusCommandRegistry:
         speed="fast",
         reliability="high",
         fallback_to=["input.scroll"],
+    )
+
+    registry.register(
+        "ui.step",
+        description=(
+            "One checked step in a Windows app: find a control by its visible name, wait until it is ready, "
+            "act once, then confirm the result. Says which controls are on screen when it fails."
+        ),
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "target_app": {"type": "string", "description": "App whose window is already open, e.g. notepad"},
+                "do": {"type": "string", "enum": ["click", "type", "check", "uncheck", "select", "read", "wait"], "default": "click"},
+                "name": {"type": "string", "description": "Visible name of the control"},
+                "role": {"type": "string", "description": "Only when names clash, e.g. Button, Edit, CheckBox, ListItem"},
+                "automation_id": {"type": "string"},
+                "value": {"type": "string", "description": "Text for do=type (replaces what is in the box)"},
+                "expect": {"type": "string", "description": "Text that must appear after the step; proves it worked"},
+                "expect_gone": {"type": "string", "description": "Text that must disappear after the step"},
+                "index": {"type": "integer", "description": "1, 2, ... when several controls have the same name"},
+                "timeout_s": {"type": "number", "default": 8},
+            },
+            "required": ["target_app"],
+        },
+        handler=_exec_ui_step,
+        when_to_use=(
+            "First choice for buttons, boxes, switches and lists in any open Windows app. "
+            "Give 'expect' on every click so success is proven"
+        ),
+        speed="medium",
+        reliability="high",
+        fallback_to=["uia.invoke", "background.click"],
     )
 
     registry.register(
@@ -1167,6 +1323,37 @@ def build_default_registry() -> NexusCommandRegistry:
         speed="fast",
         reliability="high",
         fallback_to=["browser.open_url"],
+    )
+
+    async def _exec_recipe_system_report_teams(
+        person: str = "", note: str = "", user_id: str | int = "", confirmed: bool = False, **kwargs: Any
+    ) -> dict[str, Any]:
+        from app.nexus.application.recipes import run_system_report_teams
+
+        return await run_system_report_teams(person=person, note=note, user_id=user_id, confirmed=bool(confirmed))
+
+    registry.register(
+        "recipe.system_report_teams",
+        description=(
+            "Fixed recipe: read system details, save them to a Desktop .txt, open it in Notepad, and send them "
+            "to a saved contact on Microsoft Teams (opens their chat by email; checks the chat before sending)."
+        ),
+        risk=NexusRisk.DANGEROUS,
+        requires_confirmation=True,
+        requires_screenshot=False,
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "person": {"type": "string", "description": "Contact name, e.g. Neeraj Pandey"},
+                "note": {"type": "string", "description": "Optional line to put above the report"},
+            },
+            "required": ["person"],
+        },
+        handler=_exec_recipe_system_report_teams,
+        when_to_use="User asks to check the system, write it in Notepad and send it to someone on Teams",
+        speed="fast",
+        reliability="high",
+        fallback_to=[],
     )
 
     registry.register(

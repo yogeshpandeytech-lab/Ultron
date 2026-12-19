@@ -30,6 +30,7 @@ from app.core.exceptions import VaultLockedError
 from app.core.middleware.jwt_handler import require_role
 from app.core.sanitizer import describe_masking, mask_secrets
 from app.core.vault import MemoryVault
+from app.db.session import read_with_deadlock_retry
 from app.db.tables import Contact, ContactDate, MemoryAuditLog
 
 logger = logging.getLogger(__name__)
@@ -181,7 +182,7 @@ async def list_contacts(
         term = f"%{query.strip()}%"
         stmt = stmt.where((Contact.name.ilike(term)) | (Contact.relationship.ilike(term)))
 
-    result = await db.execute(stmt)
+    result = await read_with_deadlock_retry(db, stmt)
     contacts = result.scalars().all()
 
     # Log only counts and lengths
@@ -242,7 +243,7 @@ async def get_upcoming_dates(
         .where(Contact.user_id == user_id)
         .where(ContactDate.date_type.in_(["birthday", "anniversary"]))
     )
-    result = await db.execute(stmt)
+    result = await read_with_deadlock_retry(db, stmt)
     rows = result.all()
 
     logger.info("Checking upcoming dates user_id=%d candidate_dates=%d days_ahead=%d", user_id, len(rows), days)

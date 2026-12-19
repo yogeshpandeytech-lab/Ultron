@@ -10,6 +10,7 @@ from app.providers.llm.factory import LLMFactory
 from app.providers.llm.gemini_query_provider import GeminiQueryProvider
 from app.providers.llm.groq_query_provider import GroqQueryProvider
 from app.services.model_router_service import ModelChainEntry, get_model_router_service
+from app.utils.llm_output import is_reasoning_leak, strip_reasoning
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +23,14 @@ def _format_entry_name(entry: ModelChainEntry) -> str:
     if entry.model and entry.model != entry.provider:
         return f"{entry.provider}/{entry.model}"
     return entry.provider
+
+
+def _usable_text(text: str | None, model_display: str) -> str:
+    """The model's answer without its scratchpad; raises when there is nothing else, so the next model is tried."""
+    clean = strip_reasoning(text)
+    if not clean or is_reasoning_leak(clean):
+        raise ProviderError(f"{model_display} returned no usable answer")
+    return clean
 
 
 class QueryLLMService:
@@ -102,7 +111,7 @@ class QueryLLMService:
                         groq.generate(system_prompt=system_prompt, user_prompt=query),
                         timeout=timeout_sec,
                     )
-                    return reply.text
+                    return _usable_text(reply.text, model_display)
 
                 if entry.provider == "gemini":
                     gemini = GeminiQueryProvider(
@@ -114,7 +123,7 @@ class QueryLLMService:
                         gemini.generate(system_prompt=system_prompt, user_prompt=query),
                         timeout=timeout_sec,
                     )
-                    return reply.text
+                    return _usable_text(reply.text, model_display)
 
                 provider = LLMFactory.create_provider(
                     entry.provider,
@@ -132,7 +141,7 @@ class QueryLLMService:
                     ),
                     timeout=timeout_sec,
                 )
-                return reply.text
+                return _usable_text(reply.text, model_display)
 
             except Exception as e:
                 logger.warning("QueryLLMService provider %s failed (%s); falling back...", model_display, e)

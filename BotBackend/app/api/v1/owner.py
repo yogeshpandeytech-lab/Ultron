@@ -162,7 +162,7 @@ async def lock_owner_vault(
 
 
 class PrivacySettingsPayload(BaseModel):
-    allowlist: list[str] = Field(default_factory=list)
+    allowlist: list[str | dict[str, str]] = Field(default_factory=list)  # "app" or {process, title_regex}
     denylist: list[str] = Field(default_factory=list)
 
 
@@ -198,7 +198,16 @@ async def update_privacy_settings(
     result = await db.execute(select(OwnerPrivacySettings).where(OwnerPrivacySettings.user_id == user_id))
     entry = result.scalar_one_or_none()
 
-    allow_clean = [str(x).strip().lower() for x in body.allowlist if str(x).strip()]
+    allow_clean: list[str | dict[str, str]] = []
+    for item in body.allowlist:
+        process = (item.get("process", "") if isinstance(item, dict) else item).strip().lower()
+        if not process:
+            continue
+        title_regex = item.get("title_regex", "").strip() if isinstance(item, dict) else ""
+        if isinstance(item, dict):
+            allow_clean.append({"process": process, **({"title_regex": title_regex} if title_regex else {})})
+        else:
+            allow_clean.append(process)
     deny_clean = [str(x).strip().lower() for x in body.denylist if str(x).strip()]
 
     if not entry:
@@ -213,6 +222,9 @@ async def update_privacy_settings(
         entry.denylist = json.dumps(deny_clean)
 
     await db.commit()
+    from app.core.owner_privacy import set_denylist
+
+    set_denylist(deny_clean)
     return {"status": "ok", "allowlist": allow_clean, "denylist": deny_clean}
 
 

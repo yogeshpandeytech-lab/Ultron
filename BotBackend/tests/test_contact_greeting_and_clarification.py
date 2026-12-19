@@ -189,6 +189,10 @@ async def test_unclear_non_telemetry_prompt_asks_clarification_while_telemetry_r
     assert unclear["type"] == "nexus.task.clarification"
     assert "nothing was sent or executed" in unclear["question"]
 
+    # Telemetry now comes from the desktop client, not a fixed placeholder.
+    orch.transport.wait_for_command_result = AsyncMock(
+        return_value={"success": True, "data": {"output": "CPU: 5% in use"}}
+    )
     telemetry = await orch.plan_and_execute_task(
         user_id="2",
         query="check current CPU and memory usage telemetry",
@@ -411,7 +415,8 @@ async def test_react_loop_verifies_app_open_subtask_and_injects_pivot_directive(
     with patch("app.nexus.infrastructure.windows_background.get_foreground_app_name", return_value="chrome.exe"):
         res = await orch.execute_react_loop(
             user_id="2",
-            goal="Open WhatsApp and send message",
+            # Only opening is asked: a "send message" goal must not pass on opening alone.
+            goal="Open WhatsApp",
             max_steps=4,
             _from_planner=True,
         )
@@ -477,3 +482,12 @@ async def test_hinglish_task_normalized_to_english_and_routed_to_react() -> None
 
 
 
+
+
+def test_contact_lookup_alone_is_not_proof_that_an_email_was_sent() -> None:
+    from app.nexus.application.orchestrator import _missing_evidence
+
+    goal = "Rahul ko email bhejo ki meeting 5 baje hai"
+    assert _missing_evidence(goal, [{"action": "contacts.lookup"}]) == "sending"
+    assert _missing_evidence(goal, [{"action": "contacts.lookup"}, {"action": "contacts.send_greeting"}]) is None
+    assert _missing_evidence(goal, [{"action": "email.send"}]) is None

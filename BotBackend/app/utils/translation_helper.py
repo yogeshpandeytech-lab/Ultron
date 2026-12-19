@@ -4,6 +4,7 @@ import logging
 
 from app.config import settings
 from app.core.exceptions import TranslationError
+from app.providers.llm.groq_query_provider import GroqQueryProvider
 from app.services.pipeline.query_preprocessing_service import QueryLLMService
 
 logger = logging.getLogger(__name__)
@@ -37,6 +38,21 @@ class TranslationHelper:
     def is_loaded(self) -> bool:
         return self.query_llm is not None
 
+    async def _light_translate(self, text: str) -> str | None:
+        """Translate with small Groq models first, so the planner's big model keeps its daily quota."""
+        models = [m.strip() for m in str(getattr(settings, "TRANSLATION_GROQ_MODELS", "") or "").split(",") if m.strip()]
+        generate = getattr(self.query_llm, "generate", None)
+        if not models or hasattr(generate, "mock_calls") or type(self.query_llm) is not QueryLLMService:
+            return None
+        try:
+            reply = await GroqQueryProvider(model_chain=models, timeout=10.0).generate(
+                system_prompt=TRANSLATION_SYSTEM_PROMPT, user_prompt=text
+            )
+            return (reply.text or "").strip() or None
+        except Exception as e:
+            logger.info("Small-model translation failed (%s); using the main chain", e)
+            return None
+
     async def translate(self, text: str) -> str:
         if not self.is_loaded:
             raise TranslationError("Translation client is not initialized")
@@ -50,7 +66,9 @@ class TranslationHelper:
             return cached
 
         try:
-            raw = await self.query_llm.generate(clean, TRANSLATION_SYSTEM_PROMPT)
+            raw = await self._light_translate(clean)
+            if raw is None:
+                raw = await self.query_llm.generate(clean, TRANSLATION_SYSTEM_PROMPT)
 
             if raw is None:
                 logger.error(

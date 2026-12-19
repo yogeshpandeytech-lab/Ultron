@@ -31,6 +31,7 @@ class EnvUpdateRequest(BaseModel):
     updates: dict[str, str | int | float | bool | list[str] | None] = Field(default_factory=dict)
     custom_vars: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
     clear_keys: list[str] = Field(default_factory=list)
+    delete_keys: list[str] = Field(default_factory=list)
 
 
 @router.get("")
@@ -58,6 +59,7 @@ async def update_env_config(
             updates=payload.updates,
             custom_vars=payload.custom_vars,
             clear_keys=payload.clear_keys,
+            delete_keys=payload.delete_keys,
         )
     except ValueError as exc:
         raise HTTPException(

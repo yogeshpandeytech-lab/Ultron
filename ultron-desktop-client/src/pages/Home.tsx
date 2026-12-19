@@ -102,7 +102,8 @@ export function Home() {
 
   const check = useCallback(async () => {
     try {
-      setLatency(await pingServer());
+      // One slow reply on a busy PC is not an outage, so ask twice before saying so.
+      setLatency(await pingServer().catch(() => pingServer()));
       setServerErr("");
     } catch {
       setLatency(null);
