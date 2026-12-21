@@ -2,7 +2,25 @@
 
 Read this first if you are a new agent picking up this project. It records what was built in this session, when, how, and what is still open. For per-round details see `ULTRON_WORKLOG.md`; for bugs see `ULTRON_BUG_REPORT.md`.
 
-## 0. Where things stand (2026-12-18, 19:20) – newest, read first
+## 0. Where things stand (2026-12-20, 19:00) – newest, read first
+
+**2026-12-20, evening:** live tests in the owner's open apps led to direct commands for subscribe, click by name, play/pause and writing in Notepad. Details: last section of `ULTRON_WORKLOG.md`. Every test with status and screenshot: `reports/ULTRON_Test_Report_2026-12-20.xlsx`.
+
+**Still to try live:** approving by voice, speaking over a reply, adding an instruction during a task, long Hinglish speech, the window coming back for a question, "gaana wapas chalao" and "agla gaana". Nothing is committed or pushed; the owner runs `push_to_github.ps1` (it copies, then shows the file list).
+
+**18:50:** CPU load fixed (big picture model loads only when needed), spoken status lines, Windows window events as proof for opening/closing apps, GUI mode double-checks "done", hover text on every button, local speech model decodes unclear speech as Hindi. None of it heard or seen by the owner yet. **Owner decides:** Groq Whisper first for speech (0.4 s, far more accurate, but the voice goes to Groq) or local first (6-9 s); the Google connection (own OAuth sign-in).
+
+**19:00:** laptop watch added (`laptop_watch.py`), off until the owner says "laptop par nazar rakho"; not tried with a real message. Owner also wants an Android app (chat, mic, TTS, remote first; then a phone agent): not started, waiting for a yes. Laptop camera keeps dropping off USB (hardware or driver).
+
+**23:05:** models "unavailable" was not memory: voice model not downloaded, piled-up recordings, Groq daily limit. Fixed, see the worklog. Demo video made: reports/ULTRON_Demo_2026-12-20.mp4.
+
+**Waiting for the owner's yes:** Vosk for live speech text (about 80 MB), a smaller local picture model (about 2–3 GB, size to be checked).
+
+**Older status (18 and 20 December, earlier):**
+
+**2026-12-20:** at the owner's request, work moved to local branch `ultron-2026-12-20` (from `ultron` at 4aa58d2; uncommitted changes carried over, nothing committed or pushed). GitHub `main` and `ultron` hold the same files as 4aa58d2 except `.github/workflows/ci.yml`, which is only local. GitHub uses SHA-256 object format and this folder SHA-1, so pull/push from here does not work. The owner approved Phase 1 of the Gemini-chat plan (YouTube tab reuse, voice approval, STT hints).
+
+**Phase 1, item 1 done (uncommitted):** `browser.open_url` for YouTube now reuses the open tab (`ultron-desktop-client/src/desktop/youtubeTab.ts`), and `play: true` starts the first video. The script was run on the owner's real Chrome: two songs, one YouTube tab. Not yet run through ULTRON's UI. `tests/devices.test.mjs` passes again since the evening. Next: voice approval, then STT hints. Push is blocked: a full fetch from GitHub fails with TLS/early-EOF errors.
 
 | Work | State |
 |---|---|

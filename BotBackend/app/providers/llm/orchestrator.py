@@ -44,10 +44,19 @@ def _per_minute_wait(error: Exception) -> float | None:
     return min(max(wait, 1.0) + 1.0, _MAX_MINUTE_WAIT)
 
 
+# When a model that hit a per-minute limit can be used again, so later calls do not ask it in vain.
+_MINUTE_READY: dict[str, float] = {}
+
+
 def _note_quota_error(model_display: str, error: Exception) -> None:
     text = str(error).lower()
-    if _per_minute_wait(error) is not None:
+    minute_wait = _per_minute_wait(error)
+    if minute_wait is not None:
+        _MINUTE_READY[model_display] = time.monotonic() + minute_wait
         return  # handled by waiting and retrying the same model
+    if "connection attempts failed" in text:
+        _QUOTA_COOLDOWN[model_display] = time.monotonic() + 5 * 60  # the local service is not running
+        return
     if any(h in text for h in _DAILY_LIMIT_HINTS):
         _QUOTA_COOLDOWN[model_display] = time.monotonic() + 15 * 60
         logger.warning("%s has used up its quota; skipping it for 15 minutes", model_display)
@@ -146,6 +155,14 @@ class LLMOrchestrator:
         pending = list(entries)
         waiting: list[tuple[float, ModelChainEntry]] = []
         retried: set[str] = set()
+        not_tried: set[str] = set()  # waiting since an earlier call, so this wait is not their retry
+        if not legacy_mode:
+            now = time.monotonic()
+            limited = [e for e in pending if _MINUTE_READY.get(_format_entry_name(e), 0.0) > now]
+            if len(limited) < len(pending):
+                pending = [e for e in pending if e not in limited]
+                waiting = [(_MINUTE_READY[_format_entry_name(e)], e) for e in limited]
+                not_tried = {e.id for e in limited}
 
         while pending or waiting:
             if pending and not (waiting and getattr(pending[0], "is_local", False)):
@@ -157,7 +174,10 @@ class LLMOrchestrator:
                 if delay > 0:
                     logger.info("Waiting %.0fs for %s's per-minute limit to reset", delay, _format_entry_name(entry))
                     await asyncio.sleep(delay)
-                retried.add(entry.id)
+                if entry.id in not_tried:
+                    not_tried.discard(entry.id)
+                else:
+                    retried.add(entry.id)
             provider_name = entry.provider
             model_display = entry.provider if legacy_mode else _format_entry_name(entry)
 

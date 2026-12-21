@@ -354,7 +354,7 @@ export function Home() {
           </div>
           <div className="row wrap" style={{ gap: "6px", marginTop: "6px" }}>
             {canSaveTaskAsMacro(n.task.status, n.task.goal, n.task.steps) && (
-              <button
+              <button title="Save the steps of this task so ULTRON can repeat them later"
                 type="button"
                 className="primary"
                 disabled={macroSaving}
@@ -410,7 +410,7 @@ export function Home() {
                     : "Connecting..."}
             </span>
             {user?.role === "admin" && (
-              <button
+              <button title="Check and load all the AI models again"
                 type="button"
                 className="ghost"
                 style={{ padding: "5px 10px", fontSize: 12 }}
@@ -443,7 +443,7 @@ export function Home() {
               { id: "tts", label: "TTS Voice" },
               { id: "llm", label: "LLM & Vision" },
             ].map((f) => (
-              <button
+              <button title="Show only this group of models"
                 key={f.id}
                 type="button"
                 className={`chip ${engineFilter === f.id ? "pipeline-chip-active" : ""}`}
@@ -536,7 +536,7 @@ export function Home() {
             )}
           </div>
           <div className="row">
-            <button
+            <button title="Make a new summary of your day now"
               type="button"
               className="ghost"
               onClick={() => void handleRefreshBriefing()}
@@ -571,7 +571,7 @@ export function Home() {
                 <span className="badge">Unread: {n.ambientBriefing.unread_count}</span>
               )}
               {n.ambientBriefing.actions.map((act) => (
-                <button
+                <button title="Do this suggested action"
                   key={act.id}
                   type="button"
                   className={act.tone === "primary" ? "primary" : "ghost"}
@@ -685,7 +685,7 @@ export function Home() {
               for accurate clicking.
             </p>
           </div>
-          <button className="primary" onClick={() => void diagnose()} disabled={scanning || !n.desktopReady}>
+          <button title="Take one look at the screen to test whether ULTRON can see it" className="primary" onClick={() => void diagnose()} disabled={scanning || !n.desktopReady}>
             {scanning ? "Scanning..." : "Run check"}
           </button>
         </div>

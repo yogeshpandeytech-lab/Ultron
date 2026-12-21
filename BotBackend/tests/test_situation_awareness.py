@@ -62,11 +62,11 @@ def test_remembered_window_roundtrip():
 
 
 def test_typing_timeout_grows_with_text():
-    assert _command_timeout("input.mouse_click") == 12.0
-    assert _command_timeout("input.type_text", {"text": "hi"}) < 13
+    assert _command_timeout("input.mouse_click") == 25.0
+    assert _command_timeout("input.type_text", {"text": "hi"}) < 26
     assert _command_timeout("input.type_text", {"text": "x" * 244}) > 35
-    assert _command_timeout("input.type_text", {"text": "x" * 5000}) == 180.0
-    assert _command_timeout("app.open", {"app_name": "notepad"}) == 30.0
+    assert _command_timeout("input.type_text", {"text": "x" * 5000}) == 300.0
+    assert _command_timeout("app.open", {"app_name": "notepad"}) == 60.0
 
 
 def test_background_type_refuses_private_window(monkeypatch):

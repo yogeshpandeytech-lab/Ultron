@@ -194,7 +194,7 @@ def _build_default_chains(cfg: Any | None = None) -> dict[str, list[ModelChainEn
                 label=f"Groq ({groq_model})",
                 enabled=True,
                 is_local=False,
-                timeout_seconds=30.0,
+                timeout_seconds=60.0,
                 api_key_env="GROQ_API_KEY",
             ),
             ModelChainEntry(
@@ -204,7 +204,7 @@ def _build_default_chains(cfg: Any | None = None) -> dict[str, list[ModelChainEn
                 label=f"Gemini ({gemini_model})",
                 enabled=True,
                 is_local=False,
-                timeout_seconds=30.0,
+                timeout_seconds=60.0,
                 api_key_env="GEMINI_API_KEY",
             ),
             ModelChainEntry(
@@ -214,7 +214,7 @@ def _build_default_chains(cfg: Any | None = None) -> dict[str, list[ModelChainEn
                 label=f"OpenAI ({openai_model})",
                 enabled=True,
                 is_local=False,
-                timeout_seconds=30.0,
+                timeout_seconds=60.0,
                 api_key_env="OPENAI_API_KEY",
             ),
         ],
@@ -235,7 +235,7 @@ def _build_default_chains(cfg: Any | None = None) -> dict[str, list[ModelChainEn
                 label=f"Groq ({groq_model})",
                 enabled=True,
                 is_local=False,
-                timeout_seconds=20.0,
+                timeout_seconds=40.0,
                 api_key_env="GROQ_API_KEY",
             ),
             ModelChainEntry(
@@ -245,7 +245,7 @@ def _build_default_chains(cfg: Any | None = None) -> dict[str, list[ModelChainEn
                 label=f"Gemini ({gemini_fallback})",
                 enabled=True,
                 is_local=False,
-                timeout_seconds=20.0,
+                timeout_seconds=40.0,
                 api_key_env="GEMINI_API_KEY",
             ),
             ModelChainEntry(
@@ -255,7 +255,7 @@ def _build_default_chains(cfg: Any | None = None) -> dict[str, list[ModelChainEn
                 label=f"OpenAI ({openai_model})",
                 enabled=True,
                 is_local=False,
-                timeout_seconds=30.0,
+                timeout_seconds=60.0,
                 api_key_env="OPENAI_API_KEY",
             ),
         ],
@@ -267,7 +267,7 @@ def _build_default_chains(cfg: Any | None = None) -> dict[str, list[ModelChainEn
                 label="Local Ollama Vision (qwen3-vl:8b)",
                 enabled=True,
                 is_local=True,
-                timeout_seconds=45.0,
+                timeout_seconds=90.0,
             ),
             ModelChainEntry(
                 id="vision-ollama-moondream",
@@ -276,7 +276,7 @@ def _build_default_chains(cfg: Any | None = None) -> dict[str, list[ModelChainEn
                 label=f"Local Ollama Vision ({ollama_vision})",
                 enabled=True,
                 is_local=True,
-                timeout_seconds=45.0,
+                timeout_seconds=90.0,
             ),
             ModelChainEntry(
                 id="vision-gemini-fallback",
@@ -285,7 +285,7 @@ def _build_default_chains(cfg: Any | None = None) -> dict[str, list[ModelChainEn
                 label=f"Gemini Vision ({gemini_fallback})",
                 enabled=True,
                 is_local=False,
-                timeout_seconds=30.0,
+                timeout_seconds=60.0,
                 api_key_env="GEMINI_API_KEY",
             ),
             ModelChainEntry(
@@ -295,7 +295,7 @@ def _build_default_chains(cfg: Any | None = None) -> dict[str, list[ModelChainEn
                 label="Groq Vision (qwen/qwen3.8-27b)",
                 enabled=True,
                 is_local=False,
-                timeout_seconds=30.0,
+                timeout_seconds=60.0,
                 api_key_env="GROQ_API_KEY",
             ),
         ],
@@ -307,7 +307,7 @@ def _build_default_chains(cfg: Any | None = None) -> dict[str, list[ModelChainEn
                 label=f"Local Faster-Whisper ({stt_model})",
                 enabled=True,
                 is_local=True,
-                timeout_seconds=30.0,
+                timeout_seconds=60.0,
             ),
             ModelChainEntry(
                 id="stt-groq-whisper",
@@ -316,7 +316,7 @@ def _build_default_chains(cfg: Any | None = None) -> dict[str, list[ModelChainEn
                 label="Groq Whisper (whisper-large-v3-turbo)",
                 enabled=True,
                 is_local=False,
-                timeout_seconds=30.0,
+                timeout_seconds=60.0,
                 api_key_env="GROQ_API_KEY",
             ),
             ModelChainEntry(
@@ -338,7 +338,7 @@ def _build_default_chains(cfg: Any | None = None) -> dict[str, list[ModelChainEn
                 label="Local Kokoro-82M (CPU)",
                 enabled=True,
                 is_local=True,
-                timeout_seconds=30.0,
+                timeout_seconds=60.0,
             ),
             ModelChainEntry(
                 id="tts-edge-tts",
@@ -347,7 +347,7 @@ def _build_default_chains(cfg: Any | None = None) -> dict[str, list[ModelChainEn
                 label="Microsoft Edge-TTS (Cloud)",
                 enabled=True,
                 is_local=False,
-                timeout_seconds=20.0,
+                timeout_seconds=40.0,
             ),
         ],
         "embeddings": [
@@ -358,7 +358,7 @@ def _build_default_chains(cfg: Any | None = None) -> dict[str, list[ModelChainEn
                 label=f"Local BGE-M3 ({emb_model})",
                 enabled=True,
                 is_local=True,
-                timeout_seconds=30.0,
+                timeout_seconds=60.0,
             ),
         ],
     }

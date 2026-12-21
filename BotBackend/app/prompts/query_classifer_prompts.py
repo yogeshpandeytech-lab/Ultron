@@ -33,7 +33,7 @@ class PromptFactory:
             "1. Gibberish — random key smashes, repeated meaningless characters.\n"
             "2. Sensitive_or_Abusive — abusive/threatening/explicit content.\n"
             "3. Greeting — pure opening wake/hello like 'hi', 'hello', 'hey ultron', 'ultron wake up', 'namaste'.\n"
-            "4. Desktop_Task — any instruction to operate the PC, launch/close apps, click/type via Win32 GUI, invoke MCP plugins (Notion, GitHub, Filesystem, Fetch), run safe shell commands, control volume/lock/screenshot, or navigate ULTRON tabs.\n"
+            "4. Desktop_Task — any instruction to operate the PC, launch/close apps, click/type via Win32 GUI, invoke MCP plugins (Notion, GitHub, Filesystem, Fetch), run safe shell commands, control volume/lock/screenshot, or navigate ULTRON tabs. This includes actions inside a website or app such as subscribe, like, follow, play, pause, search there, or send a message.\n"
             "5. Web_Search — queries needing live real-time internet lookup, latest tech/repos, news, weather, benchmarks, or fact verification.\n"
             "6. Knowledge_RAG — questions about uploaded PDFs, local knowledge base documents, contacts, or personal vault notes.\n"
             "7. SmallTalk — casual conversation, 'who are you', 'kya haal hai', 'what can you do', opinions, brainstorming.\n"

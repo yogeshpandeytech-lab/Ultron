@@ -34,6 +34,7 @@ class Settings(BaseSettings):
         "http://127.0.0.1:1420",
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "http://192.168.43.199:1420",
     ]
     ALLOWED_HOSTS: list[str] = [
         "localhost:8000",

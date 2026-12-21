@@ -186,7 +186,7 @@ export function PresenceWatcher() {
       </div>
 
       <div className="presence-gate-actions">
-        <button
+        <button title="Open the Console and read what happened while you were away"
           type="button"
           className="primary"
           onClick={() => {
@@ -203,7 +203,7 @@ export function PresenceWatcher() {
           <Icon name="bolt" size={14} />
           <span>Read Update (Console)</span>
         </button>
-        <button
+        <button title="Open the Inbox with your notifications and reply drafts"
           type="button"
           className="ghost"
           onClick={() => {
@@ -214,7 +214,7 @@ export function PresenceWatcher() {
           <Icon name="mail" size={14} />
           <span>Open Inbox</span>
         </button>
-        <button
+        <button title="Close this message without doing anything"
           type="button"
           className="ghost"
           onClick={() => setGate(null)}

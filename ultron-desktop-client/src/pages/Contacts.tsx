@@ -263,20 +263,20 @@ export function Contacts() {
               tone={isUnlocked ? "ok" : "warn"}
             />
           </div>
-          <button className="primary" onClick={openAddModal}>
+          <button title="Add a new person" className="primary" onClick={openAddModal}>
             + Add Contact
           </button>
         </div>
       </header>
 
       <div className="tabs">
-        <button
+        <button title="Show everyone in your contacts"
           className={tab === "contacts" ? "active" : ""}
           onClick={() => setTab("contacts")}
         >
           All Contacts ({contacts.length})
         </button>
-        <button
+        <button title="Show birthdays and other dates that are coming up"
           className={tab === "upcoming" ? "active" : ""}
           onClick={() => setTab("upcoming")}
         >
@@ -301,7 +301,7 @@ export function Contacts() {
           ) : filteredContacts.length === 0 ? (
             <div className="card empty-card">
               <p>No contacts found.</p>
-              <button className="primary" onClick={openAddModal} style={{ marginTop: 8 }}>
+              <button title="Add your first person" className="primary" onClick={openAddModal} style={{ marginTop: 8 }}>
                 Create First Contact
               </button>
             </div>
@@ -392,10 +392,10 @@ export function Contacts() {
                         💌 Greet
                       </button>
                     )}
-                    <button className="ghost mini" onClick={() => openEditModal(c)}>
+                    <button title="Change this person's details" className="ghost mini" onClick={() => openEditModal(c)}>
                       Edit
                     </button>
-                    <button
+                    <button title="Delete this person. You are asked to confirm first"
                       className="danger-btn ghost mini"
                       onClick={() => setDeleteConfirmId(c.id)}
                     >
@@ -484,7 +484,7 @@ export function Contacts() {
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="row between">
               <h3>{editingContact ? "Edit Contact" : "Add Personal Contact"}</h3>
-              <button className="ghost icon-btn" onClick={() => setEditModalOpen(false)}>
+              <button title="Close without saving" className="ghost icon-btn" onClick={() => setEditModalOpen(false)}>
                 <Icon name="x" />
               </button>
             </div>
@@ -561,7 +561,7 @@ export function Contacts() {
               <div style={{ marginTop: 8 }}>
                 <div className="row between">
                   <span className="small muted">Important Dates (Birthdays, Anniversaries)</span>
-                  <button type="button" className="ghost mini" onClick={addDateRow}>
+                  <button title="Add a birthday or another date for this person" type="button" className="ghost mini" onClick={addDateRow}>
                     + Add Date
                   </button>
                 </div>
@@ -603,7 +603,7 @@ export function Contacts() {
                         onChange={(e) => updateDateRow(idx, "reminder_days_before", parseInt(e.target.value) || 0)}
                         style={{ width: 70 }}
                       />
-                      <button type="button" className="ghost mini" onClick={() => removeDateRow(idx)}>
+                      <button title="Remove this date" type="button" className="ghost mini" onClick={() => removeDateRow(idx)}>
                         ✕
                       </button>
                     </div>
@@ -633,7 +633,7 @@ export function Contacts() {
               </label>
 
               <div className="row end gap" style={{ marginTop: 12 }}>
-                <button
+                <button title="Close without saving"
                   type="button"
                   className="ghost"
                   onClick={() => setEditModalOpen(false)}
@@ -641,7 +641,7 @@ export function Contacts() {
                 >
                   Cancel
                 </button>
-                <button type="submit" className="primary" disabled={submitting}>
+                <button title="Save this person's details" type="submit" className="primary" disabled={submitting}>
                   {submitting ? "Saving..." : "Save Contact"}
                 </button>
               </div>
@@ -659,10 +659,10 @@ export function Contacts() {
               Are you sure you want to delete this contact? All associated dates will be permanently removed.
             </p>
             <div className="row end gap">
-              <button className="ghost" onClick={() => setDeleteConfirmId(null)}>
+              <button title="Keep this person" className="ghost" onClick={() => setDeleteConfirmId(null)}>
                 Cancel
               </button>
-              <button
+              <button title="Delete this person for good"
                 className="btn-emergency-stop"
                 style={{ padding: "6px 14px", fontSize: 13 }}
                 onClick={() => void handleDeleteContact(deleteConfirmId)}

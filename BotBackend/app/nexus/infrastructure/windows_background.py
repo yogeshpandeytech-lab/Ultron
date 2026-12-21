@@ -536,6 +536,48 @@ def composite_windows_on_black(
     return canvas
 
 
+def bring_to_front(target_app: str) -> bool:
+    """Put the app's window in front, because real key, mouse and wheel input goes to whatever is in front."""
+    if not _is_win32():
+        return False
+    import time
+
+    import win32con
+    import win32gui
+    import win32process
+
+    target = find_target_binding(target_app)
+    if target is None or _private_refusal(target):
+        return False
+
+    def in_front() -> bool:
+        return win32process.GetWindowThreadProcessId(win32gui.GetForegroundWindow())[1] == target.pid
+
+    if in_front():
+        return True
+    user32 = ctypes.windll.user32
+    try:
+        if win32gui.IsIconic(target.hwnd):
+            win32gui.ShowWindow(target.hwnd, win32con.SW_RESTORE)
+        # Windows lets only the thread that owns the front window hand the front over.
+        mine = ctypes.windll.kernel32.GetCurrentThreadId()
+        front = win32process.GetWindowThreadProcessId(win32gui.GetForegroundWindow())[0]
+        joined = bool(front and front != mine and user32.AttachThreadInput(mine, front, True))
+        try:
+            win32gui.BringWindowToTop(target.hwnd)
+            win32gui.SetForegroundWindow(target.hwnd)
+        finally:
+            if joined:
+                user32.AttachThreadInput(mine, front, False)
+    except Exception as exc:
+        logger.info("bring_to_front failed: %s", type(exc).__name__)
+    for _ in range(10):
+        if in_front():
+            return True
+        time.sleep(0.1)
+    return False
+
+
 def capture_private_window(*, target_app: str, max_edge: int = 1280) -> dict[str, Any]:
     """Capture ONLY windows belonging to `target_app`, masking the rest of the desktop black."""
     if not _is_win32():

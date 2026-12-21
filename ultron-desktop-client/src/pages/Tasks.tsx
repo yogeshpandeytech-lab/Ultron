@@ -173,7 +173,7 @@ export function Tasks() {
           >
             <Icon name="bolt" size={14} /> {autoRunEnabled ? "Auto-Run ON" : "Auto-Run OFF"}
           </button>
-          <button
+          <button title="Go to today's tasks"
             type="button"
             className="ghost"
             onClick={() => setSelectedDate(todayDateString())}
@@ -238,7 +238,7 @@ export function Tasks() {
               disabled={saving}
             />
           </label>
-          <button type="submit" className="primary" disabled={saving || !title.trim()}>
+          <button title="Add this task to the selected day" type="submit" className="primary" disabled={saving || !title.trim()}>
             {saving ? "Adding..." : "Add Task"}
           </button>
         </div>

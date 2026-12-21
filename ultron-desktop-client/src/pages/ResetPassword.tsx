@@ -36,7 +36,7 @@ export function ResetPassword() {
         <p className="muted small">At least 8 characters, with upper and lower case letters, a digit and a symbol.</p>
         {msg && <div className="ok">{msg}</div>}
         {error && <div className="alert">{error}</div>}
-        <button className="primary" disabled={busy || !token}>
+        <button title="Save your new password" className="primary" disabled={busy || !token}>
           {busy ? "Saving..." : "Set password"}
         </button>
         <Link to="/login" className="small">

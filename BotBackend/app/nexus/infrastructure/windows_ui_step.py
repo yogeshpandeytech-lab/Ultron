@@ -134,6 +134,22 @@ def _same_text(a: str, b: str) -> bool:
     return a.replace("\r\n", "\n").replace("\r", "\n").rstrip() == b.replace("\r\n", "\n").replace("\r", "\n").rstrip()
 
 
+def _once_each(controls: list[_Control]) -> list[_Control]:
+    """Web pages often list one link twice (icon and text at the same spot): that is one control to a person."""
+    seen: set[Any] = set()
+    out = []
+    for c in controls:
+        try:
+            r = c.el.CurrentBoundingRectangle
+            key: Any = (c.name, c.kind, r.left, r.top, r.right, r.bottom)
+        except Exception:
+            key = id(c)
+        if key not in seen:
+            seen.add(key)
+            out.append(c)
+    return out
+
+
 def _find(win: _Window, req: dict[str, Any]) -> tuple[_Control | None, dict[str, Any] | None]:
     """Wait for exactly one control that fits and is ready to use."""
     wanted = req["name"].casefold()
@@ -156,6 +172,8 @@ def _find(win: _Window, req: dict[str, Any]) -> tuple[_Control | None, dict[str,
                         controls=[c.name for c in hits[:5]],
                     )
         ready = [c for c in hits if c.enabled and not c.hidden]
+        if len(ready) > 1:
+            ready = _once_each(ready)
         if req["index"]:
             if req["index"] <= len(ready):
                 return ready[req["index"] - 1], None
@@ -283,7 +301,7 @@ def ui_step(
     expect: str | None = None,
     expect_gone: str | None = None,
     index: int | None = None,
-    timeout_s: float = 8.0,
+    timeout_s: float = 12.0,
 ) -> dict[str, Any]:
     """Find a named control, wait for it, act once, and confirm the result."""
     action = (do or "click").strip().lower()

@@ -95,7 +95,7 @@ export function LiveViewPanel({
         <span>{elements > 0 ? `${elements} UI elements read` : "Vision only (no UI tree)"}</span>
         <div className="row" style={{ gap: "8px" }}>
           {boxes.length > 0 && (
-            <button
+            <button title="Show or hide numbered boxes around the buttons and fields ULTRON found on the screen"
               type="button"
               className={`ghost som-toggle-btn${showSom ? " active" : ""}`}
               onClick={() => setShowSom((v) => !v)}

@@ -9,6 +9,7 @@ from app.core.fallback_notifier import emit_fallback_notice
 from app.providers.llm.factory import LLMFactory
 from app.providers.llm.gemini_query_provider import GeminiQueryProvider
 from app.providers.llm.groq_query_provider import GroqQueryProvider
+from app.providers.llm.orchestrator import _cooling_down
 from app.services.model_router_service import ModelChainEntry, get_model_router_service
 from app.utils.llm_output import is_reasoning_leak, strip_reasoning
 
@@ -85,6 +86,7 @@ class QueryLLMService:
         failed_model_name: str | None = None
         failure_reason: str | None = None
 
+        entries = [e for e in entries if not _cooling_down(_format_entry_name(e))] or entries
         for entry in entries:
             model_display = _format_entry_name(entry)
             try:

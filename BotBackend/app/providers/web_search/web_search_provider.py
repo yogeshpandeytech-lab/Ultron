@@ -421,7 +421,7 @@ class WebSearchProvider:
         if not api_key:
             return "", []
         try:
-            async with httpx.AsyncClient(timeout=18.0) as client:
+            async with httpx.AsyncClient(timeout=35.0) as client:
                 resp = await client.post(
                     self.GROQ_CHAT_URL,
                     headers={"Authorization": f"Bearer {api_key}"},
@@ -499,7 +499,7 @@ class WebSearchProvider:
         core_terms = _extract_core_terms(clean_query)
         core_query = " ".join(core_terms[:5]) if core_terms else clean_query
 
-        async with httpx.AsyncClient(headers=headers, timeout=10.0, follow_redirects=True) as client:
+        async with httpx.AsyncClient(headers=headers, timeout=20.0, follow_redirects=True) as client:
             (ai_search, ddg_inst, ddg_html, bing_items, gnews_items, hn_items, wiki_items) = await asyncio.gather(
                 self._fetch_groq_search(clean_query) if use_ai else _no_ai_search(),
                 self._fetch_ddg_instant(client, clean_query),
@@ -624,7 +624,7 @@ class WebSearchProvider:
         """
         current_url = str(url or "").strip()
         headers = {"User-Agent": self.USER_AGENT}
-        client_timeout = httpx.Timeout(connect=3.0, read=5.0, write=3.0, pool=5.0)
+        client_timeout = httpx.Timeout(connect=6.0, read=10.0, write=3.0, pool=5.0)
 
         try:
             async with httpx.AsyncClient(headers=headers, timeout=client_timeout) as client:

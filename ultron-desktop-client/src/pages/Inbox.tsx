@@ -122,7 +122,7 @@ export function Inbox() {
     <section className="page">
       <header className="page-head">
         <h2>Inbox &amp; Smart Drafts</h2>
-        <button type="button" className="ghost" onClick={() => void load()}>
+        <button title="Load notifications and drafts again" type="button" className="ghost" onClick={() => void load()}>
           Refresh
         </button>
       </header>
@@ -158,10 +158,10 @@ export function Inbox() {
                 style={{ width: "100%", marginBottom: "8px" }}
               />
               <div className="row" style={{ gap: "8px" }}>
-                <button type="button" className="primary" onClick={() => void handleSendDraft(d)}>
+                <button title="Send this reply to the person now" type="button" className="primary" onClick={() => void handleSendDraft(d)}>
                   Send on My Order
                 </button>
-                <button type="button" className="ghost" onClick={() => void handleDismiss(d.id)}>
+                <button title="Remove this draft without sending it" type="button" className="ghost" onClick={() => void handleDismiss(d.id)}>
                   Dismiss
                 </button>
               </div>
@@ -194,7 +194,7 @@ export function Inbox() {
                   {n.body && <div className="muted small">{n.body}</div>}
                 </div>
                 <div className="row" style={{ gap: "8px" }}>
-                  <button
+                  <button title="Let the AI read this notification in detail and suggest a reply"
                     type="button"
                     className="ghost"
                     disabled={analyzingId === String(n.id)}
@@ -209,7 +209,7 @@ export function Inbox() {
                   >
                     {analyzingId === String(n.id) ? "Analyzing..." : "Deep Analyze"}
                   </button>
-                  <button
+                  <button title="Let ULTRON open the app and deal with this notification"
                     type="button"
                     className="ghost"
                     onClick={() => {
@@ -238,10 +238,10 @@ export function Inbox() {
         footer={
           analysis && (
             <>
-              <button type="button" className="ghost" onClick={() => setAnalysis(null)}>
+              <button title="Close this analysis" type="button" className="ghost" onClick={() => setAnalysis(null)}>
                 Close
               </button>
-              <button
+              <button title="Send the suggested reply now"
                 type="button"
                 className="primary"
                 disabled={!analysisReply.trim()}

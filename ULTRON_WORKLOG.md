@@ -206,3 +206,82 @@ Baad mein karna (pending):
   - `speak.py`: makes the spoken commands with ULTRON's local voice.
   - `real_tasks.mjs`: the jobs (voice, "Hey Ultron", YouTube, Calculator, Notepad, WhatsApp, Teams). Chat-app jobs name only the owner's own "(You)" chat, and any request a test does not expect is declined.
 - First results (19:20): "Set volume to thirty percent" by voice passed. "Open calculator" by voice, the Hindi volume command and "Hey Ultron" failed, and "youtube pe lofi music chalao" opened YouTube but no video was seen playing. Causes not found yet. The other jobs had no result yet.
+
+## 2026-12-20 – Phase 1, item 1: reuse the open YouTube tab (branch ultron-2026-12-20)
+
+- Cause: `browser.open_url` always handed the URL to the browser, which opens a new tab.
+- Fix: `src/desktop/youtubeTab.ts` (UI Automation on Chrome/Edge/Brave; Enter only after the address bar is confirmed focused), used by `executor.ts`; fast router sends `play: true`; prompt and schema updated.
+- Checks: `tests/youtubeTab.test.mjs` passes, `tsc --noEmit` clean, router tests 8 passed. Live script run on real Chrome: first song PLAYING, second PLAYING in the same tab. Not run through ULTRON's UI.
+
+**2026-12-20:** at the owner's request the STT chain is local first: `faster_whisper/small` (60 s; turbo is not fully downloaded, large-v3 took 66 s per clip, small 11 s), then Groq and the other cloud models. This is in `BotBackend/data/model_routing.json` (not in git). Accuracy on real Hinglish speech is not measured yet.
+
+## 2026-12-20 – owner's screen recording: mic loop, cut-off speech, no command ran
+
+- Commands failed: Redis (6379) was down (`Error 22 connecting`). Docker Desktop started; `/health/ready` now shows redis ok. Ollama started too.
+- TTS cut off: the server sends `idle` right after the audio bytes, so hands-free reopened the mic and paused playback. The client now stays in `speaking` until playback ends and in `processing` after sending.
+- Silent hands-free turns are cancelled (`audio.cancel`), not transcribed. Local "no speech" no longer falls back to cloud (it returned "The").
+- Local STT timed out at 60 s: early partial transcriptions piled up and failed decodes retried at higher temperatures. Early STT is off when a local model is first; `temperature=0.0`.
+- Hinglish/Devanagari "YouTube pe X gaana chalao" now goes straight to `browser.open_url` with `play`.
+- Checks: related backend tests 76 passed, 1 failed (fixed, its file 4/4); `tsc` clean. Not yet tried by voice in the app. freeLLMModels (31415) is down.
+- Voice replies are now synthesized and played sentence by sentence (`nexus.voice.audio_stream`); in hands-free, speaking over a reply interrupts it. Voice websocket/streaming tests 24 passed, `tsc` clean. Supertonic took about 3 s per sentence in a standalone timing. Not yet tried by voice.
+- Media goals are now checked against Windows media controls: the planner sees Playing/Paused (`situation.media_sessions`), and the YouTube step reports PAUSED, after one play attempt, instead of claiming it plays. Situation tests 12 passed, youtubeTab test passed, script parses; the new script step has not been run live.
+- Talk button: a short click made 0.06 s recordings. A click now keeps listening until silence (or a second click); holding still sends on release. `tsc` clean, not yet tried by voice. Restart the app after editing `NexusProvider.tsx`: hot reload leaves a blank window.
+- 'Notepad kholo' took about 6 minutes: Whisper echoed its prompt once, 'Notepad, open.' missed the fast router, and ollama/llama3.2 sat for its 180 s timeout. Echo is now treated as no speech, that form is routed directly, and groq is first for chat/planner (ollama timeout 45 s). `data/model_routing.json` is local config; the previous copy is in the session scratchpad (`model_routing.before-groq-first.json`). 50 tests passed.
+- 'Notepad kholo' opened in 25 s. Two longer turns (9.6 s, 14.3 s) were dropped as 'no speech': removed the local Whisper `initial_prompt` (it was being echoed), and 2 s or more of voice with no words now falls back to the next STT provider.
+- Long Hindi turn came out as a repeating word and wake-word clips kept the backend near two busy cores: added `no_repeat_ngram_size=3` and allow one wake transcription at a time with 8 s between. 4 tests passed; `test_h1_canary_real_paths` failed on a SQL Server login timeout.
+- Voice turns that the fast router does not already understand now go through `nexus/application/transcript_fix.py`: the model rewrites the transcript into a clear instruction (any STT provider), which is shown and then executed. Falls back to the raw text on failure. 28 tests passed; one live rewrite took 4.5 s.
+- 'Subscribe' request was answered as small talk: screen actions (subscribe/like/follow/click) now go to the task planner, known Whisper-invented lines are ignored, and the chat, classifier and planner prompts list ULTRON's ways to act and forbid refusing. Local STT hearing voice without words (0.7 s+) passes the audio to the next provider; wake clips stay local. Three test files hung at teardown on real MCP reconnects (`retry_failed_in_background`, not from today's changes); with that stubbed they pass (11, 12, 6), after updating one outdated assertion in `test_phase3_ring_and_speech`. Not yet tried by voice.
+- Voice 'Is channel ko subscribe karo aur like karo' was heard correctly but got a one-shot plan and no action. Screen actions now go straight to the ReAct loop, whose prompt says 'this channel/page' means the user's own open browser window (ui.step, not the separate browser.*) and to check the button state first. Intent replies wrapped as a tool call are unwrapped; if there is still no category, an order to the PC counts as Desktop_Task. One odd word in a sentence of 8+ words no longer makes it gibberish. Related tests pass; `test_jarvis_remembers` needs SQL Server (login timeout). Not yet tried by voice. Groq free tier header for gpt-oss-20b: 100 requests/day.
+
+## 2026-12-20 – evening: live tests in the owner's open apps, and what they led to
+
+Commands were typed into the real ULTRON app; results were checked through Windows (window titles, media state, files).
+
+- Subscribe: new `infrastructure/youtube_subscribe.py` (`recipe.youtube_subscribe`). Live: subscribed, second time "already subscribed".
+- Screen understanding without a GPU: new `infrastructure/screen_text.py` (window controls + Windows OCR), tools `screen.read` and `ui.click_named`. Local picture models were too slow or useless on this PC (moondream 40 s, qwen3-vl:8b over 240 s).
+- "X par click karo" runs without a model. If X is not in the window, ULTRON says so and lists what it sees (16 s; before, it searched for over 3 minutes).
+- Playing a song was reported as failed after 12 s although it played: browser steps now wait 30 s, or 60 s when a video must start.
+- New `media.control` ("gaana roko", "gaana wapas chalao", "agla gaana"). Live: pause only.
+- New `recipe.notepad_note` ("Notepad kholo aur usme X likho"): a new .txt on the Desktop, opened in Notepad. The first live try had failed after more than 8 screen steps.
+- A question, an approval or a failure now brings ULTRON's minimized window back (`NexusProvider.tsx`). Not seen live yet.
+- Speaking or typing during a task adds to it instead of cancelling it. Not tried live.
+- Vision order in `data/model_routing.json` (not in git) is cloud first, so screenshots for picture questions go to Groq/Gemini before the local model.
+- `tests/devices.test.mjs` passes again: its fake storage never reported a finished transaction.
+- New Cypress spec `cypress/e2e/ultron_real_world.cy.ts`: 12 scenarios with a scripted socket (page only). The dev server left the page blank in 2 of 4 runs, so each test may start once more.
+- Report with screenshots: `reports/ULTRON_Test_Report_2026-12-20.xlsx`.
+- At the owner's request, work timeouts were roughly doubled: models (chat, planner, vision, STT, TTS in `data/model_routing.json` and the defaults), desktop commands, screen reads, web search and the app's own requests. Left as they were: device login (5 s), vault lock, health checks, and how long the mic waits for silence. Previous routing copy: session scratchpad `model_routing.before-longer-timeouts.json`. 107 related tests passed, 1 failed on an old expected value and was corrected (its file: 13 passed).
+- OPEN: the backend sometimes answers nothing for 20-30 s, even `/health/live` (seen from curl twice and in two Cypress tests, two runs in a row). Cause not found.
+
+### 2026-12-20 18:20 - CPU load, spoken updates, rate-limit waits
+- CPU 95-97% came from the local picture model (qwen3-vl:8b) being warmed at start; now loaded only when needed. After restart: CPU 46-62%, RAM 17.4 GB. Cloud entries were only key checks at start, never held in memory.
+- New spoken_status.py: during a voice request ULTRON says what it is doing after 8 s, then every 15 s. 69 targeted tests pass, tsc clean; NOT heard live yet.
+- Groq clients no longer wait out a 429 (36 s and 21 s waits seen); the next model is used.
+- "chalaye/chalaiye" take the direct song route; the transcript prompt got a similar-sounding-title hint (not tested live).
+- MISTAKE: the 18:18 restart was sent together with the running-task check, so it cut off the owner's running request (last activity 18:18:27). Check first, restart in a later step.
+
+### 2026-12-20 18:50 - Windows proof, GUI mode, hover text, speech
+- New window_events.py: listens to Windows window events; app.open / app.close count as done only with a window shown / process gone. Checked with the real Calculator (0.6 s) and an app that does not exist (honest "nahi khula" after 20 s).
+- GUI mode: 20 steps (was 12); an answer without an action no longer counts as done; "done" after a step with no effect is checked once on a fresh screen.
+- All buttons have hover text (title).
+- Local Whisper: anything not clearly English is decoded as Hindi with a command-word hint. Measured on 6 synthetic Hindi commands: about 6-9 s each, still misspells words. Groq whisper-large-v3-turbo: about 0.4 s and mostly right. Order NOT changed (owner chose local first); waiting for the owner's decision.
+- Status lines are spoken from Devanagari text (Latin Hinglish was partly unclear). Normal replies are still spoken from Latin text.
+- Tests: tests/nexus 266 passed, 8 failed, 7 errors (1 GUI test since fixed; the others seen were SQL Server login timeouts or the Qdrant folder lock); other set 36 passed, 1 failed, since fixed. tsc clean.
+
+### 2026-12-20 18:57 - Laptop watch (off until the owner orders it)
+- New app/services/laptop_watch.py and `recipe.laptop_watch`: "laptop par nazar rakho", "kya hua?", "jawab sunao", "jawab bhej do", "nazar rakhna band karo".
+- Sources: the existing notification watcher, plus windows opened/closed and taskbar flashes pushed by Windows. Announces who wrote, never the message text. Sending goes through the normal task with its approval.
+- Cost measured in a separate process: at most 0.08% of one core, about 31 MB. Real flashing window detected. 115 related tests pass. Not heard live yet, and no real message was used.
+- Does not read inside an app by itself.
+- Laptop check: built-in mic works. HP HD Camera drops off USB and returns every 1-2 s even when unused (16 times in 25 s); owner to do a full power-off, then driver, then service.
+
+### 2026-12-20 23:05 - Why models became "unavailable" after a while
+- Not memory: no out-of-memory error in today's app log; RAM was 16.4 of 31.8 GB.
+- Causes: (1) at 20:28 the settings chose voice model large-v3-turbo, which is not fully downloaded, so every voice turn tried to download it for 1-2 minutes; (2) recordings that timed out kept running and piled up; (3) Groq openai/gpt-oss-20b had used its 100 requests per day and was still asked by the rewrite, translation and emotion code.
+- Fixes: a voice turn never downloads (uses `small` or `base` from disk); one Whisper model in RAM and one recording at a time; timed-out recordings stop; a used-up Groq model is skipped for 15 minutes everywhere; picture models in Ollama leave memory after 2 minutes; emoji no longer break the Supertonic voice.
+- 91 related tests pass. Real check: chosen large-v3-turbo falls back to `small`, RAM steady at 840 MB over 3 turns, but 11 s per short command.
+- Demo video for showing others: paused by the owner. Draft spec ultron-desktop-client/cypress/e2e/ultron_demo_tour.cy.ts may exist, not verified.
+- 23:15: Ollama itself was found stopped, so there was no local fallback. New app/services/ollama_keeper.py: the backend starts it without a window and checks once a minute.
+
+### 2026-12-20 - Demo video
+- reports/ULTRON_Demo_2026-12-20.mp4 (3:02, 1600x900, 5.3 MB): every tab, four sample jobs, real test numbers from the Excel report and what is still untested. Hindi voice by the local Supertonic model, Hinglish captions.
+- Screens come from cypress/e2e/ultron_demo_tour.cy.ts (17 pass) with made-up people and scripted answers; it is not a recording of live work. Reports and this spec stay out of the GitHub copy.

@@ -2,7 +2,7 @@ import axios, { AxiosError, type InternalAxiosRequestConfig } from "axios";
 import { CONFIG } from "../config";
 import { SESSION_EXPIRED_EVENT, isTokenExpired, session } from "../lib/session";
 
-export const api = axios.create({ baseURL: CONFIG.API_BASE_URL, timeout: 30_000 });
+export const api = axios.create({ baseURL: CONFIG.API_BASE_URL, timeout: 60_000 });
 
 interface RefreshResponse {
   access_token: string;

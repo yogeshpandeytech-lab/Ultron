@@ -33,7 +33,7 @@ export function ForgotPassword() {
         </label>
         {msg && <div className="ok">{msg}</div>}
         {error && <div className="alert">{error}</div>}
-        <button className="primary" disabled={busy}>
+        <button title="Email yourself a link to set a new password" className="primary" disabled={busy}>
           {busy ? "Sending..." : "Send reset link"}
         </button>
         <Link to="/login" className="small">

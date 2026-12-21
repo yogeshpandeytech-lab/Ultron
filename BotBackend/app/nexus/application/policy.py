@@ -44,6 +44,11 @@ ACTION_POLICY_TIERS: dict[str, tuple[NexusRisk, bool, bool]] = {
     "background.scroll": (NexusRisk.SAFE, False, False),
     "uia.invoke": (NexusRisk.SAFE, False, False),
     "ui.step": (NexusRisk.SAFE, False, False),
+    "screen.read": (NexusRisk.SAFE, False, False),
+    "ui.click_named": (NexusRisk.SAFE, False, False),
+    "media.control": (NexusRisk.SAFE, False, False),
+    "recipe.laptop_watch": (NexusRisk.SAFE, False, False),
+    "recipe.notepad_note": (NexusRisk.SAFE, False, False),
     "screen.capture_private": (NexusRisk.SAFE, False, False),
     # Web & Browser
     "web.search": (NexusRisk.SAFE, False, False),

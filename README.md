@@ -163,6 +163,25 @@ npm run dev
 
 Open <http://localhost:1420> and sign in.
 
+**From another device on the same Wi-Fi:**
+
+The Vite frontend is available on the LAN and proxies API/WebSocket requests to the backend on loopback, so the backend does not need to be exposed directly to Wi-Fi. Start the backend from a `BotBackend` terminal:
+
+```powershell
+cd BotBackend
+docker compose up -d redis
+.\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000
+```
+
+In another terminal, start the frontend:
+
+```powershell
+cd ultron-desktop-client
+npm run dev
+```
+
+On the other device, open <http://192.168.43.199:1420>. This LAN origin is allowed by the backend. If the computer's Wi-Fi IP changes, update the LAN origin in `BotBackend\app\config.py` to match the new frontend URL and restart the backend. Allow port 1420 through Windows Firewall for the Private network if prompted.
+
 **As the desktop app (can open apps, type, click, speak):**
 
 ```powershell

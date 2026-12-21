@@ -94,7 +94,7 @@ export function SpotlightBar() {
 
         <div className="spotlight-list">
           {query.trim() && parseSpotlightInput(query).kind === "command" && (
-            <button
+            <button title="Send this text to ULTRON as a task"
               type="button"
               className="spotlight-item spotlight-item-primary"
               onClick={() => executeQuery(query)}
@@ -104,7 +104,7 @@ export function SpotlightBar() {
             </button>
           )}
           {suggestions.map((item) => (
-            <button
+            <button title="Open this page"
               key={item.path}
               type="button"
               className="spotlight-item"

@@ -33,7 +33,7 @@ interface ScanJson {
   els?: { n?: string; t?: string; x: number; y: number; w: number; h: number; e?: boolean; a?: string; pwd?: boolean }[];
 }
 
-export const SCAN_TIMEOUT_MS = 12000;
+export const SCAN_TIMEOUT_MS = 20000;
 
 function controlScore(el: { t?: string; e?: boolean; n?: string; a?: string }): number {
   let score = el.e !== false ? 1000 : 0;

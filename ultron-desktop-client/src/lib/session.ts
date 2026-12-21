@@ -1,4 +1,6 @@
 // Single place that owns everything stored in localStorage for the login session.
+import { createUUID } from "./id.ts";
+
 export type Role = "admin" | "user";
 
 const KEYS = {
@@ -73,7 +75,7 @@ export const session = {
   get clientId(): string {
     let id = localStorage.getItem(KEYS.clientId);
     if (!id) {
-      id = crypto.randomUUID();
+      id = createUUID();
       localStorage.setItem(KEYS.clientId, id);
     }
     return id;

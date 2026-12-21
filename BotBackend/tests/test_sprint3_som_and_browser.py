@@ -342,7 +342,7 @@ async def test_browser_agent_graceful_fallback_when_playwright_missing():
     assert res["fallback_recommended"] == "win32_uia"
 
 
-def test_browser_tools_registered_in_registry_and_policy():
+def test_browser_tools_registered_in_registry_and_policy(monkeypatch):
     registry = build_default_registry()
     policy = NexusPolicyService(registry=registry)
 
@@ -359,6 +359,15 @@ def test_browser_tools_registered_in_registry_and_policy():
     act = policy.validate(NexusAction(action="browser.type_node", parameters={"node_id": 0, "text": "<secret:demo>"}))
     assert act.action == "browser.type_node"
 
+    # The managed browser is offered to the model only when Playwright is installed.
+    from app.nexus.application import registry as registry_module
+
+    monkeypatch.setattr(registry_module.importlib.util, "find_spec", lambda name: object())
     strategy = registry.build_strategy_prompt(include_mcp=False)
     assert "browser.navigate" in strategy
     assert "prefer browser.*" in strategy.lower()
+
+    monkeypatch.setattr(registry_module.importlib.util, "find_spec", lambda name: None)
+    strategy = registry.build_strategy_prompt(include_mcp=False)
+    assert "browser.navigate" not in strategy
+    assert "ui.step" in strategy

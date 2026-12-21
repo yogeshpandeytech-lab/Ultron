@@ -81,10 +81,23 @@ async def lifespan(app: FastAPI):
         _background_tasks.add(warmup_task)
         warmup_task.add_done_callback(_background_tasks.discard)
 
+    from app.nexus.infrastructure import window_events
+    window_events.start()
+
     from app.services.system_notification_watcher import watch_system_notifications
     notif_task = asyncio.create_task(watch_system_notifications())
     _background_tasks.add(notif_task)
     notif_task.add_done_callback(_background_tasks.discard)
+
+    from app.services.ollama_keeper import keep_ollama_running
+    ollama_task = asyncio.create_task(keep_ollama_running(ollama_url))
+    _background_tasks.add(ollama_task)
+    ollama_task.add_done_callback(_background_tasks.discard)
+
+    from app.services.laptop_watch import watch_windows
+    watch_task = asyncio.create_task(watch_windows())
+    _background_tasks.add(watch_task)
+    watch_task.add_done_callback(_background_tasks.discard)
 
     from app.services.ambient_briefing_service import watch_ambient_briefings
     ambient_task = asyncio.create_task(watch_ambient_briefings())
@@ -99,6 +112,9 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown: close pools/clients gracefully
+    ollama_task.cancel()
+    watch_task.cancel()
+    window_events.stop()
     notif_task.cancel()
     ambient_task.cancel()
     contact_reminder_task.cancel()

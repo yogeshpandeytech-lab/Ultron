@@ -63,6 +63,10 @@ class OllamaLLM(LLMProvider):
     def keep_alive(self) -> str:
         return getattr(settings, "OLLAMA_KEEP_ALIVE", "30m")
 
+    def _keep_alive_for(self, model: str) -> str:
+        """Picture models take 8 GB and more, so they leave the memory soon after the job."""
+        return "2m" if "-vl" in model.lower() else self.keep_alive
+
     async def chat(self, *, messages: list[dict], max_tokens: int = 1024) -> LLMReply:
         active_model = self.model
         url = f"{self.host}/api/chat"
@@ -70,7 +74,7 @@ class OllamaLLM(LLMProvider):
             "model": active_model,
             "messages": messages,
             "stream": False,
-            "keep_alive": self.keep_alive,
+            "keep_alive": self._keep_alive_for(active_model),
             "options": {
                 "num_predict": max_tokens,
                 # Ollama's default 2048-token window cuts ULTRON's ~8k-token planner prompt in half.
@@ -131,7 +135,7 @@ class OllamaLLM(LLMProvider):
             "model": active_vision_model,
             "messages": messages,
             "stream": False,
-            "keep_alive": self.keep_alive,
+            "keep_alive": self._keep_alive_for(active_vision_model),
             "options": {
                 "num_predict": max_tokens,
             },

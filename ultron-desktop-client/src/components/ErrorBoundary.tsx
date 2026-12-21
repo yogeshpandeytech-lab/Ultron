@@ -14,7 +14,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: 
       <div className="card" role="alert">
         <h3>This page hit a problem</h3>
         <p className="muted">The rest of ULTRON is still running. Reload to try again.</p>
-        <button onClick={() => window.location.reload()}>Reload</button>
+        <button title="Reload the ULTRON window after this error" onClick={() => window.location.reload()}>Reload</button>
       </div>
     );
   }

@@ -3,6 +3,8 @@ import { CONFIG } from "../config";
 import { getFreshAccessToken } from "../api/client";
 import { isTauri, tauriInvoke, tauriListen } from "../lib/tauri";
 import { session } from "../lib/session";
+import { createUUID } from "../lib/id.ts";
+import { parseDecision } from "../lib/voiceApproval.ts";
 import {
   abortExecution,
   captureFrame,
@@ -196,6 +198,7 @@ interface NexusApi {
   stopRemoteViewing: () => void;
   reconnect: () => void;
   startRecording: (opts?: { autoStopOnSilence?: boolean }) => Promise<void>;
+  stopOnSilence: () => void;
   stopRecording: () => void;
   runTask: (query: string) => boolean;
   answerClarification: (answers: Record<string, string>) => void;
@@ -281,6 +284,9 @@ export function NexusProvider({ children }: { children: ReactNode }) {
   const [linkError, setLinkError] = useState("");
   const [voice, setVoice] = useState<VoiceStatus>("idle");
   const [recording, setRecording] = useState(false);
+  const recordingRef = useRef(false);
+  recordingRef.current = recording;
+  const nextSoundIsUpdateRef = useRef(false);
   const [level, setLevel] = useState(0);
   const [transcript, setTranscript] = useState("");
   const [turns, setTurns] = useState<VoiceTurn[]>([]);
@@ -288,6 +294,8 @@ export function NexusProvider({ children }: { children: ReactNode }) {
   const [live, setLive] = useState<LiveView | null>(null);
   const [clarification, setClarification] = useState<Clarification | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const confirmationRef = useRef<Confirmation | null>(null);
+  confirmationRef.current = confirmation;
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [log, setLog] = useState<LogLine[]>([]);
   const [silentMode, setSilentMode] = useState<boolean>(false);
@@ -429,11 +437,14 @@ export function NexusProvider({ children }: { children: ReactNode }) {
   const uploadChain = useRef<Promise<void>>(Promise.resolve());
   const commandChain = useRef<Promise<void>>(Promise.resolve());
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioQueueRef = useRef<string[]>([]);
+  const audioStreamingRef = useRef(false);
+  const autoStopRef = useRef(false);
   const connectRef = useRef<() => Promise<void>>(async () => {});
   const pendingUser = useRef("");
 
   const addLog = useCallback((kind: LogLine["kind"], text: string) => {
-    setLog((prev) => [...prev.slice(-199), { id: crypto.randomUUID(), at: new Date(), kind, text }]);
+    setLog((prev) => [...prev.slice(-199), { id: createUUID(), at: new Date(), kind, text }]);
   }, []);
 
   // Mirror status to the floating widget window.
@@ -446,33 +457,55 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     void import("@tauri-apps/api/event").then(({ emit }) => emit("nexus-status", { status: label }));
   }, [voice, task.status, viewerState.active, viewerState.blocked]);
 
-  const interruptSpeech = useCallback(() => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
-    }
-    setVoice("idle");
-    sendJson({ type: "nexus.voice.interrupt" });
-    addLog("voice", "Speech interrupted (barge-in)");
-  }, [addLog, sendJson]);
-
-  const playAudio = useCallback((buffer: ArrayBuffer) => {
-    if (silentMode) {
-      setVoice("idle");
+  // A reply arrives one sentence at a time; they are played in order.
+  const playNext = useCallback(() => {
+    const url = audioQueueRef.current.shift();
+    if (!url) {
+      // More sentences may still be on their way: stay "speaking" so the microphone does not open.
+      if (!audioStreamingRef.current) setVoice("idle");
       return;
     }
-    const url = URL.createObjectURL(new Blob([buffer], { type: audioType(new Uint8Array(buffer)) }));
-    audioRef.current?.pause();
     const audio = new Audio(url);
     audioRef.current = audio;
     const done = () => {
       URL.revokeObjectURL(url);
-      setVoice("idle");
+      if (audioRef.current !== audio) return;
+      audioRef.current = null;
+      playNext();
     };
     audio.onended = done;
     audio.onerror = done;
+    setVoice("speaking");
     void audio.play().catch(done);
-  }, [silentMode]);
+  }, []);
+
+  const stopPlayback = useCallback(() => {
+    audioQueueRef.current.forEach((url) => URL.revokeObjectURL(url));
+    audioQueueRef.current = [];
+    audioStreamingRef.current = false;
+    audioRef.current?.pause();
+    audioRef.current = null;
+  }, []);
+
+  const interruptSpeech = useCallback(() => {
+    stopPlayback();
+    setVoice("idle");
+    sendJson({ type: "nexus.voice.interrupt" });
+    addLog("voice", "Speech interrupted (barge-in)");
+  }, [addLog, sendJson, stopPlayback]);
+
+  const playAudio = useCallback((buffer: ArrayBuffer) => {
+    const isUpdate = nextSoundIsUpdateRef.current;
+    nextSoundIsUpdateRef.current = false;
+    // A "still working on it" line never talks over the user or over another sound.
+    if (isUpdate && (silentMode || recordingRef.current || audioRef.current)) return;
+    if (silentMode) {
+      setVoice("idle");
+      return;
+    }
+    audioQueueRef.current.push(URL.createObjectURL(new Blob([buffer], { type: audioType(new Uint8Array(buffer)) })));
+    if (!audioRef.current) playNext();
+  }, [playNext, silentMode]);
 
   // ---- desktop bridge: commands and screen requests from the backend ----
   const handleCommand = useCallback(
@@ -512,6 +545,14 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     [addLog, sendJson, toast],
   );
 
+  // A task hides this window to see the screen. A question or a failure nobody can see is no use: bring it back.
+  const hiddenByTaskRef = useRef(false);
+  const showAgain = useCallback(() => {
+    if (!hiddenByTaskRef.current) return;
+    hiddenByTaskRef.current = false;
+    if (isTauri()) void tauriInvoke("restore_nexus").catch(() => {});
+  }, []);
+
   const handleScreenRequest = useCallback(
     async (msg: Msg) => {
       try {
@@ -519,6 +560,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
           const minimized = await tauriInvoke<boolean>("is_nexus_minimized").catch(() => false);
           if (!minimized) {
             await tauriInvoke("minimize_nexus").catch(() => {});
+            hiddenByTaskRef.current = true;
             await new Promise((r) => setTimeout(r, 350));
           }
         }
@@ -648,15 +690,24 @@ export function NexusProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "nexus.voice.interrupted":
-          if (audioRef.current) {
-            audioRef.current.pause();
-            audioRef.current.currentTime = 0;
-          }
+          stopPlayback();
           setVoice("idle");
           addLog("voice", "Voice playback interrupted");
           break;
+        case "nexus.voice.audio_stream":
+          stopPlayback();
+          audioStreamingRef.current = true;
+          break;
+        case "nexus.voice.progress":
+          nextSoundIsUpdateRef.current = true;
+          addLog("voice", `ULTRON: ${str(msg.text)}`);
+          break;
         case "nexus.voice.status": {
           const s = str(msg.status) as VoiceStatus;
+          if (s === "idle") {
+            audioStreamingRef.current = false; // the server has sent every sentence
+            if (audioRef.current || audioQueueRef.current.length) break;
+          }
           if (["idle", "listening", "processing", "thinking", "speaking", "interrupted"].includes(s)) setVoice(s);
           break;
         }
@@ -668,7 +719,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
         case "nexus.voice.response": {
           const bot = str(msg.text);
           const masking_note = msg.masking_note ? String(msg.masking_note) : undefined;
-          setTurns((prev) => [...prev.slice(-19), { id: crypto.randomUUID(), user: pendingUser.current, bot, masking_note }]);
+          setTurns((prev) => [...prev.slice(-19), { id: createUUID(), user: pendingUser.current, bot, masking_note }]);
           addLog("voice", `ULTRON: ${bot}`);
           break;
         }
@@ -871,6 +922,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
         }
         case "nexus.task.failed": {
           const failMsg = str(msg.error, "Task failed");
+          showAgain();
           setTask((t) => ({ ...t, status: "failed", summary: failMsg }));
           if (activeOrganizerTaskIdRef.current) {
             const tid = activeOrganizerTaskIdRef.current;
@@ -888,9 +940,17 @@ export function NexusProvider({ children }: { children: ReactNode }) {
           toast.push("info", `Opened ${label}`);
           break;
         }
+        case "nexus.task.confirmation_decided": {
+          const ok = msg.approved === true;
+          setConfirmation(null);
+          setTask((t) => ({ ...t, status: ok ? "running" : t.status }));
+          addLog("task", ok ? "Approved by voice" : "Declined by voice");
+          break;
+        }
         case "nexus.task.waiting_confirmation": {
           const decision = routeConfirmation("target", true);
           if (decision.showApprovalModal) {
+            showAgain();
             setTask((t) => ({ ...t, status: "waiting" }));
             setConfirmation({
               planId: str(msg.plan_id),
@@ -907,6 +967,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
           const evaluation = (msg.evaluation ?? {}) as { missing_parameters?: { name?: string; description?: string }[] };
           const suggested = Array.isArray(msg.suggested_actions) ? (msg.suggested_actions as { id: string; label: string }[]) : [];
           const questions = Array.isArray(msg.questions) ? (msg.questions as string[]).join(" ") : "";
+          showAgain();
           setTask((t) => ({ ...t, status: "waiting" }));
           setClarification({
             planId: str(msg.plan_id),
@@ -991,7 +1052,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
           break;
       }
     },
-    [addLog, handleCommand, handleScreenRequest, sendJson, startStreamingLoop, stopStreamingLoop, toast],
+    [addLog, handleCommand, handleScreenRequest, sendJson, showAgain, startStreamingLoop, stopStreamingLoop, toast],
   );
 
   const connect = useCallback(async () => {
@@ -1180,14 +1241,23 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       toast.push("error", "This webview cannot record audio in a supported format");
       return;
     }
+    autoStopRef.current = Boolean(opts?.autoStopOnSilence);
     try {
-      audioRef.current?.pause();
+      stopPlayback();
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
       const recorder = new MediaRecorder(stream, { mimeType: mime });
       recorderRef.current = recorder;
       uploadChain.current = Promise.resolve();
-      sendJson({ type: "audio.start", mime_type: mime, early_stt: true, rate: 16000 });
+      let silentTurn = false;
+      const prompt = confirmationRef.current;
+      sendJson({
+        type: "audio.start",
+        mime_type: mime,
+        early_stt: true,
+        rate: 16000,
+        ...(prompt ? { confirm_plan_id: prompt.planId, confirm_segment_id: prompt.segmentId } : {}),
+      });
 
       try {
         const ctx = new AudioContext();
@@ -1225,7 +1295,6 @@ export function NexusProvider({ children }: { children: ReactNode }) {
           proc.connect(ctx.destination);
         }
         const buf = new Uint8Array(analyser.fftSize);
-        const autoStop = Boolean(opts?.autoStopOnSilence);
         const prefs = getVoicePreferences();
         const voiceThreshold = Math.max(0.03, 0.12 - prefs.vadSensitivity * 0.08);
         const startedAt = Date.now();
@@ -1239,7 +1308,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
           const curLevel = Math.min(1, Math.sqrt(sum / buf.length) * 3);
           setLevel(curLevel);
 
-          if (autoStop) {
+          if (autoStopRef.current) {
             const now = Date.now();
             const dynamicThreshold = Math.max(voiceThreshold, noiseFloor * 2.1);
             if (!heardSpeech && curLevel < dynamicThreshold) {
@@ -1249,6 +1318,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
               heardSpeech = true;
               lastVoiceAt = now;
             } else if ((heardSpeech && now - lastVoiceAt > 880) || (!heardSpeech && now - startedAt > 6500)) {
+              if (!heardSpeech) silentTurn = true;
               const r = recorderRef.current;
               if (r && r.state !== "inactive") r.stop();
             }
@@ -1270,7 +1340,10 @@ export function NexusProvider({ children }: { children: ReactNode }) {
         stream.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
         stopMeter();
-        void uploadChain.current.then(() => sendJson({ type: "audio.end" }));
+        // Nothing was said: do not transcribe noise. Otherwise wait for the reply before listening again.
+        const type = silentTurn ? "audio.cancel" : "audio.end";
+        setVoice(silentTurn ? "idle" : "processing");
+        void uploadChain.current.then(() => sendJson({ type }));
         setRecording(false);
       };
       recorder.start(250);
@@ -1279,7 +1352,12 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     } catch (e) {
       toast.push("error", `Microphone unavailable: ${e instanceof Error ? e.message : String(e)}`);
     }
-  }, [recording, sendJson, stopMeter, toast]);
+  }, [recording, sendJson, stopMeter, toast, stopPlayback]);
+
+  /** A click rather than a hold: keep listening and send when the speaker goes quiet. */
+  const stopOnSilence = useCallback(() => {
+    autoStopRef.current = true;
+  }, []);
 
   const stopRecording = useCallback(() => {
     const r = recorderRef.current;
@@ -1293,10 +1371,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     void abortExecution("Emergency stop triggered");
 
     // 2. Stop voice playback immediately
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
-    }
+    stopPlayback();
     setVoice("idle");
     stopRecording();
 
@@ -1310,7 +1385,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     setLive(null);
     addLog("task", "Emergency STOP triggered - automation stopped");
     toast.push("error", "Emergency STOP triggered");
-  }, [addLog, sendJson, stopRecording, toast]);
+  }, [addLog, sendJson, stopRecording, toast, stopPlayback]);
 
   const runTask = useCallback(
     (query: string): boolean => {
@@ -1380,6 +1455,12 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     (cmd: string): boolean => {
       const q = cmd.trim();
       if (!q) return false;
+      // "Hey Ultron, approve" answers the open prompt instead of starting a new command.
+      const answer = confirmationRef.current ? parseDecision(q) : null;
+      if (answer !== null) {
+        decide(answer);
+        return true;
+      }
       interruptSpeech();
       resetExecutionAbort();
       if (!sendJson({ type: "nexus.text.command", text: q, silent: silentMode, parameters: { background_mode: backgroundMode } })) {
@@ -1400,7 +1481,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       addLog("command", `Command: ${q}`);
       return true;
     },
-    [addLog, backgroundMode, interruptSpeech, sendJson, silentMode, toast],
+    [addLog, backgroundMode, decide, interruptSpeech, sendJson, silentMode, toast],
   );
 
   const setWakeWordEnabled = useCallback((val: boolean) => {
@@ -1431,6 +1512,46 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     }, 700);
     return () => window.clearTimeout(timer);
   }, [handsFreeMode, recording, voice, link, startRecording]);
+
+  // Hands-free: talking over a spoken reply stops it, and the effect above then starts listening.
+  useEffect(() => {
+    if (!handsFreeMode || voice !== "speaking") return;
+    let cancelled = false;
+    let stream: MediaStream | null = null;
+    let ctx: AudioContext | null = null;
+    let timer: number | null = null;
+    void (async () => {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+        if (cancelled) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        ctx = new AudioContext();
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        ctx.createMediaStreamSource(stream).connect(analyser);
+        const buf = new Uint8Array(analyser.fftSize);
+        let loudTicks = 0;
+        timer = window.setInterval(() => {
+          analyser.getByteTimeDomainData(buf);
+          let sum = 0;
+          for (const v of buf) sum += ((v - 128) / 128) ** 2;
+          // Higher than the normal speech threshold, and sustained: leftover echo must not count.
+          loudTicks = Math.sqrt(sum / buf.length) * 3 > 0.18 ? loudTicks + 1 : 0;
+          if (loudTicks >= 6) interruptSpeech();
+        }, 60);
+      } catch {
+        /* without a microphone the Stop Speech button still works */
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearInterval(timer);
+      stream?.getTracks().forEach((track) => track.stop());
+      void ctx?.close();
+    };
+  }, [handsFreeMode, voice, interruptSpeech]);
 
   // "Hey Ultron" continuous wake-word detector when armed in Settings or Voice Console
   useEffect(() => {
@@ -1747,7 +1868,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       confirmation, workflows, log, activeLinks, desktopReady: isTauri(),
       viewerState, stopRemoteViewing,
       silentMode, setSilentMode, handsFreeMode, setHandsFreeMode, wakeWordEnabled, setWakeWordEnabled, wakeWordListening, backgroundMode, setBackgroundMode, interruptSpeech, dispatchTextCommand,
-      reconnect, startRecording, stopRecording, runTask, answerClarification, decide, refreshWorkflows,
+      reconnect, startRecording, stopRecording, stopOnSilence, runTask, answerClarification, decide, refreshWorkflows,
       abortTask,
       dismissTask: () => {
         setTask(IDLE_TASK);
@@ -1768,7 +1889,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       pipelineMetrics,
     }),
     [link, linkError, voice, recording, level, transcript, turns, task, live, clarification, confirmation,
-      workflows, log, activeLinks, viewerState, stopRemoteViewing, silentMode, handsFreeMode, wakeWordEnabled, wakeWordListening, backgroundMode, setBackgroundMode, fallbackNotice, ambientBriefing, engineWarmup, activePipelineTaskId, activePipelineTaskType, pipelineNodes, pipelineEvents, pipelineMetrics, interruptSpeech, dispatchTextCommand, reconnect, startRecording, stopRecording, runTask, answerClarification, decide, refreshWorkflows, abortTask, dismissAmbientBriefing],
+      workflows, log, activeLinks, viewerState, stopRemoteViewing, silentMode, handsFreeMode, wakeWordEnabled, wakeWordListening, backgroundMode, setBackgroundMode, fallbackNotice, ambientBriefing, engineWarmup, activePipelineTaskId, activePipelineTaskType, pipelineNodes, pipelineEvents, pipelineMetrics, interruptSpeech, dispatchTextCommand, reconnect, startRecording, stopRecording, stopOnSilence, runTask, answerClarification, decide, refreshWorkflows, abortTask, dismissAmbientBriefing],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

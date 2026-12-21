@@ -76,7 +76,7 @@ async def plan_queries(question: str) -> list[str]:
             f"else. Today is {date.today().isoformat()}.",
             question,
             max_tokens=600,
-            timeout=20,
+            timeout=40,
         )
         for line in text.splitlines():
             line = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).strip().strip('"')
@@ -201,7 +201,7 @@ async def deep_search(provider: Any, question: str, *, max_sources: int = 6) -> 
             f"Today is {date.today().isoformat()}.",
             f"Question: {question}\n\n" + fence_untrusted("\n\n".join(blocks)[:14000], "web pages"),
             max_tokens=1800,
-            timeout=75,
+            timeout=150,
         )
         written = clean_citations(written, len(sources))
     except Exception as exc:

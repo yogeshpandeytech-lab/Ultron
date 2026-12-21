@@ -49,6 +49,11 @@ class GroqLLM(LLMProvider):
                 headers={"Authorization": f"Bearer {api_key}"},
                 json=body,
             )
+        if r.status_code == 400 and "tool_use_failed" in r.text:
+            # The model answered in tool-call form although no tools were offered. Where JSON was asked for, that is the answer.
+            answer = (r.json().get("error") or {}).get("failed_generation") or ""
+            if answer and any("json" in str(m.get("content") or "").lower() for m in messages):
+                return LLMReply(text=answer, tokens_in=0, tokens_out=0, model=active_model)
         if r.status_code != 200:
             detail = r.text[:200]
             if r.status_code == 429:

@@ -33,8 +33,8 @@ class CodeAgent:
     file inspection, and automation tasks when CLI/UIA tools are insufficient.
     """
 
-    MAX_TIMEOUT_SECONDS = 60.0
-    DEFAULT_TIMEOUT_SECONDS = 15.0
+    MAX_TIMEOUT_SECONDS = 120.0
+    DEFAULT_TIMEOUT_SECONDS = 30.0
     MAX_OUTPUT_CHARS = 8000
 
     def check_policy(self, code: str, *, confirmed: bool = False) -> tuple[bool, str | None]:

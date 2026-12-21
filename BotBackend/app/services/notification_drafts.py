@@ -160,7 +160,7 @@ async def _generate_reply_draft(app: str, sender: str, message: str) -> str:
                 ],
                 max_tokens=80,
             ),
-            timeout=8.0,
+            timeout=20.0,
         )
         text = resp if isinstance(resp, str) else getattr(resp, "text", str(resp))
         cleaned = (text or "").strip().strip('"')
@@ -253,7 +253,7 @@ async def analyze_notification_deep(
                 ],
                 max_tokens=220,
             ),
-            timeout=10.0,
+            timeout=20.0,
         )
         raw = resp if isinstance(resp, str) else getattr(resp, "text", str(resp))
         if "{" in raw and "}" in raw:

@@ -138,6 +138,7 @@ async def watch_system_notifications(poll_interval: float = 3.0) -> None:
     if os.name != "nt":
         return
 
+    from app.services import laptop_watch
     from app.services.notification_drafts import create_draft_if_important, record_notification
 
     last_id = 0
@@ -154,6 +155,14 @@ async def watch_system_notifications(poll_interval: float = 3.0) -> None:
                 for item in items:
                     record_notification(item)
                     draft = await create_draft_if_important(item)
+                    line = laptop_watch.on_notification(item, draft)
+                    if line:
+                        try:
+                            from app.api.v1.nexus import say_to_owner
+
+                            await say_to_owner(line)
+                        except Exception as exc:
+                            logger.debug("Could not say the notification: %s", type(exc).__name__)
                     remote_payload = {
                         "type": "remote.system.notification",
                         **item,

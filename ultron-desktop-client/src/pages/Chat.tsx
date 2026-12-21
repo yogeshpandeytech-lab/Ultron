@@ -98,7 +98,7 @@ function Bubble({ m, onSend, onPreviewImage }: { m: ChatMessage; onSend?: (text:
               {card.display_date && <span> | Date: <strong>{card.display_date}</strong></span>}
             </div>
             <div className="confirm-actions" style={{ display: "flex", gap: "8px" }}>
-              <button
+              <button title="Answer yes to ULTRON's question"
                 type="button"
                 className="btn-confirm-yes primary"
                 style={{ padding: "4px 12px", fontSize: "0.85rem" }}
@@ -106,7 +106,7 @@ function Bubble({ m, onSend, onPreviewImage }: { m: ChatMessage; onSend?: (text:
               >
                 Yes / Haan
               </button>
-              <button
+              <button title="Answer no to ULTRON's question"
                 type="button"
                 className="btn-confirm-no ghost"
                 style={{ padding: "4px 12px", fontSize: "0.85rem" }}
@@ -438,7 +438,7 @@ export function Chat() {
       {sidebarOpen && (
         <aside className="chat-sidebar" aria-label="Chat sessions">
           <div className="chat-sidebar-head">
-            <button type="button" className="primary chat-new-btn" onClick={chat.newConversation}>
+            <button title="Start a new, empty chat" type="button" className="primary chat-new-btn" onClick={chat.newConversation}>
               + New chat
             </button>
             <button
@@ -553,14 +553,14 @@ export function Chat() {
           </div>
           <div className="row">
             <StatusPill label={chat.state === "open" ? "Connected" : chat.state} tone={tone} title={chat.closeReason} />
-            <button type="button" className="ghost" onClick={chat.newConversation}>New chat</button>
+            <button title="Start a new, empty chat" type="button" className="ghost" onClick={chat.newConversation}>New chat</button>
           </div>
         </header>
 
         {chat.state === "closed" && (
           <div className="alert">
             {chat.closeReason || "Disconnected from the server."}{" "}
-            <button className="link" onClick={chat.reconnect}>Reconnect</button>
+            <button title="Connect to the ULTRON backend again" className="link" onClick={chat.reconnect}>Reconnect</button>
           </div>
         )}
 
@@ -575,7 +575,7 @@ export function Chat() {
           }}
         >
           {chat.hasMore && chat.messages.length > 0 && (
-            <button className="ghost center" onClick={() => void chat.loadHistory(true)} disabled={chat.loadingHistory}>
+            <button title="Load older messages of this chat from the database" className="ghost center" onClick={() => void chat.loadHistory(true)} disabled={chat.loadingHistory}>
               {chat.loadingHistory ? "Loading..." : "Load older SQL history"}
             </button>
           )}
@@ -595,7 +595,7 @@ export function Chat() {
               </p>
               <div className="row wrap center-row" style={{ gap: 8, maxWidth: 580, margin: "0 auto", justifyContent: "center" }}>
                 {SMART_PROMPTS.map((sp) => (
-                  <button
+                  <button title="Send this example to ULTRON"
                     key={sp.label}
                     type="button"
                     className="chip"

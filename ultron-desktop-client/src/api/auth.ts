@@ -72,6 +72,6 @@ export async function registerUser(input: {
 
 export async function pingServer(): Promise<number> {
   const started = performance.now();
-  await api.get("/health/live", { timeout: 5000 });
+  await api.get("/health/live", { timeout: 10_000 });
   return Math.round(performance.now() - started);
 }

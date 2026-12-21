@@ -1572,7 +1572,7 @@ export function Settings() {
 
       <div className="tabs" role="tablist" aria-label="Settings sections">
         {availableTabs.map((item, idx) => (
-          <button
+          <button title="Open this settings section"
             key={item.id}
             ref={(el) => {
               tabRefs.current[item.id] = el;
@@ -1598,10 +1598,10 @@ export function Settings() {
           <div className="card">
             <h3>Appearance</h3>
             <div className="row">
-              <button className={theme === "dark" ? "primary" : "ghost"} onClick={() => pick("dark")}>
+              <button title="Use dark colours" className={theme === "dark" ? "primary" : "ghost"} onClick={() => pick("dark")}>
                 <Icon name="moon" /> Dark
               </button>
-              <button className={theme === "light" ? "primary" : "ghost"} onClick={() => pick("light")}>
+              <button title="Use light colours" className={theme === "light" ? "primary" : "ghost"} onClick={() => pick("light")}>
                 <Icon name="sun" /> Light
               </button>
             </div>
@@ -1663,7 +1663,7 @@ export function Settings() {
                   Attach custom workflow rules per app (e.g. Outlook, Chrome, VS Code). Only matching app notes are injected when ULTRON plans a task.
                 </p>
               </div>
-              <button
+              <button title="Load the app rules again"
                 type="button"
                 className="ghost"
                 onClick={() => {
@@ -1689,7 +1689,7 @@ export function Settings() {
                 placeholder="Rule / hint (e.g. Always press Ctrl+K before searching)"
                 style={{ flex: 1, minWidth: 240 }}
               />
-              <button
+              <button title="Save this rule: ULTRON follows it when it works in that app"
                 type="button"
                 className="primary"
                 disabled={appNotesSaving || !newNoteApp.trim() || !newNoteText.trim()}
@@ -1743,7 +1743,7 @@ export function Settings() {
                         ))}
                       </ul>
                     </div>
-                    <button
+                    <button title="Delete the rule for this app"
                       type="button"
                       className="ghost danger-btn"
                       style={{ fontSize: "0.75rem", padding: "3px 8px" }}
@@ -1791,7 +1791,7 @@ export function Settings() {
               <dd>{isTauri() ? "Desktop (Tauri)" : "Browser"}</dd>
             </dl>
             <div className="row">
-              <button className="ghost" onClick={() => void test()}>
+              <button title="Test whether the ULTRON backend answers" className="ghost" onClick={() => void test()}>
                 Test connection
               </button>
               <span className="muted">{ping}</span>
@@ -1802,7 +1802,7 @@ export function Settings() {
             <h3>Local data</h3>
             <p className="muted small">Starts a fresh conversation id. You stay signed in.</p>
             <div className="row">
-              <button
+              <button title="Forget the current chat and start a new one"
                 className="ghost"
                 onClick={() => {
                   localStorage.removeItem("nexus_conversation_id");
@@ -1838,7 +1838,7 @@ export function Settings() {
                   required
                   style={{ width: "100%", paddingRight: "2.5rem" }}
                 />
-                <button
+                <button title="Show or hide the password"
                   type="button"
                   className="ghost"
                   onClick={() => setShowCurrentPwd(!showCurrentPwd)}
@@ -1863,7 +1863,7 @@ export function Settings() {
                   required
                   style={{ width: "100%", paddingRight: "2.5rem" }}
                 />
-                <button
+                <button title="Show or hide the password"
                   type="button"
                   className="ghost"
                   onClick={() => setShowNewPwd(!showNewPwd)}
@@ -1892,7 +1892,7 @@ export function Settings() {
             {pwdMsg && <div className="ok" style={{ marginBottom: "1rem" }}>{pwdMsg}</div>}
             {pwdError && <div className="alert" style={{ marginBottom: "1rem" }}>{pwdError}</div>}
 
-            <button type="submit" className="primary" disabled={pwdBusy}>
+            <button title="Change your password" type="submit" className="primary" disabled={pwdBusy}>
               {pwdBusy ? "Updating password..." : "Update password"}
             </button>
           </form>
@@ -1953,7 +1953,7 @@ export function Settings() {
           </div>
 
           <div className="row wrap" style={{ gap: "0.75rem", marginTop: "1rem" }}>
-            <button
+            <button title="Take one webcam picture so ULTRON can recognise you"
               type="button"
               className="primary"
               disabled={presenceBusy}
@@ -1962,7 +1962,7 @@ export function Settings() {
               <Icon name="camera" size={15} />
               <span>{presenceBusy ? "Capturing..." : "Enroll My Face (Webcam)"}</span>
             </button>
-            <button
+            <button title="Delete your saved face"
               type="button"
               className="ghost danger"
               disabled={presenceBusy || !presenceStatus.enrolled}
@@ -1994,7 +1994,7 @@ export function Settings() {
                 Deny-listed apps are immediately scrubbed (0 cloud vision calls). Allow-listed apps bypass default sensitive checks.
               </p>
             </div>
-            <button type="button" className="ghost" onClick={() => void scanSystemApps()} disabled={scanningApps}>
+            <button title="List the apps that are running now" type="button" className="ghost" onClick={() => void scanSystemApps()} disabled={scanningApps}>
               <Icon name="refresh" size={14} /> {scanningApps ? "Scanning..." : "Scan Running Apps"}
             </button>
           </div>
@@ -2022,7 +2022,7 @@ export function Settings() {
                 value={newDeny}
                 onChange={(e) => setNewDeny(e.target.value)}
               />
-              <button className="primary" onClick={addDeny} disabled={!privacyLoaded}>
+              <button title="Block this app: ULTRON will not look at it" className="primary" onClick={addDeny} disabled={!privacyLoaded}>
                 Add
               </button>
             </div>
@@ -2042,7 +2042,7 @@ export function Settings() {
                   }}
                 >
                   {item}
-                  <button
+                  <button title="Remove this app from the blocked list"
                     style={{ border: "none", background: "none", cursor: "pointer", color: "inherit" }}
                     onClick={() => removeDeny(item)}
                   >
@@ -2077,7 +2077,7 @@ export function Settings() {
                 value={newAllow}
                 onChange={(e) => setNewAllow(e.target.value)}
               />
-              <button className="primary" onClick={addAllow} disabled={!privacyLoaded}>
+              <button title="Allow ULTRON to look at this app" className="primary" onClick={addAllow} disabled={!privacyLoaded}>
                 Add
               </button>
             </div>
@@ -2104,7 +2104,7 @@ export function Settings() {
                     }}
                   >
                     {label}
-                    <button
+                    <button title="Remove this app from the allowed list"
                       style={{ border: "none", background: "none", cursor: "pointer", color: "inherit" }}
                       onClick={() => removeAllow(item)}
                     >
@@ -2163,7 +2163,7 @@ export function Settings() {
                 { label: "Friendly Companion", roast: 1, opt23: false, banter: true, lang: "hinglish" as const },
                 { label: "ULTRON Sovereign", roast: 2, opt23: true, banter: true, lang: "hinglish" as const },
               ].map((preset) => (
-                <button
+                <button title="Use this ready-made personality"
                   key={preset.label}
                   type="button"
                   className="chip"
@@ -2279,7 +2279,7 @@ export function Settings() {
 
           {/* Save Persona Button & Status */}
           <div className="row" style={{ gap: "1rem", alignItems: "center" }}>
-            <button
+            <button title="Save how ULTRON talks to you"
               className="primary"
               onClick={handleSavePersona}
               disabled={isSavingPersona || !!nicknameError}
@@ -2312,10 +2312,10 @@ export function Settings() {
                 </p>
               </div>
               <div className="row wrap">
-                <button type="button" className="ghost" onClick={() => void handleScanOllama()} disabled={discovering}>
+                <button title="Search again for AI models: local ones and those of your cloud accounts" type="button" className="ghost" onClick={() => void handleScanOllama()} disabled={discovering}>
                   <Icon name="refresh" size={15} /> {discovering ? "Refreshing..." : "Refresh Live Models & Ollama"}
                 </button>
-                <button
+                <button title="Save which model is tried first, second and so on"
                   type="button"
                   className="primary"
                   onClick={() => void handleSaveModels()}
@@ -2333,7 +2333,7 @@ export function Settings() {
               {MODEL_PIPELINES.map((p) => {
                 const count = (pipelines[p.key] ?? []).length;
                 return (
-                  <button
+                  <button title="Show the models for this job"
                     key={p.key}
                     type="button"
                     className={`pipeline-pill ${activePipeline === p.key ? "active" : ""}`}
@@ -2358,7 +2358,7 @@ export function Settings() {
                       ? (discovered.cloud_providers.freeLLMModels.is_configured ? "Connected" : "Online (Key Needed)")
                       : "Offline"}
                   </strong>
-                  <button type="button" className="ghost" style={{ padding: "2px 8px", fontSize: "12px" }} onClick={() => setDiscovered(null)}>
+                  <button title="Close the list of found models" type="button" className="ghost" style={{ padding: "2px 8px", fontSize: "12px" }} onClick={() => setDiscovered(null)}>
                     Dismiss
                   </button>
                 </div>
@@ -2380,7 +2380,7 @@ export function Settings() {
                             ))}
                           </div>
                         </div>
-                        <button type="button" className="ghost" onClick={() => handleAddDiscoveredModel(m)}>
+                        <button title="Add this model to the list" type="button" className="ghost" onClick={() => handleAddDiscoveredModel(m)}>
                           + Add
                         </button>
                       </div>
@@ -2465,7 +2465,7 @@ export function Settings() {
                         </label>
                         <button type="button" className="ghost" disabled={idx === 0} onClick={() => updateActiveChain((c) => moveUp(c, idx))} title="Move Up">↑</button>
                         <button type="button" className="ghost" disabled={idx === activeChain.length - 1} onClick={() => updateActiveChain((c) => moveDown(c, idx))} title="Move Down">↓</button>
-                        <button type="button" className="ghost" disabled={isTesting} onClick={() => void handleTestModelRow(entry, idx)}>
+                        <button title="Send a short test to this model" type="button" className="ghost" disabled={isTesting} onClick={() => void handleTestModelRow(entry, idx)}>
                           {isTesting ? "Testing..." : "Test"}
                         </button>
                         {testRes && (
@@ -2527,7 +2527,7 @@ export function Settings() {
                   placeholder={discovered?.cloud_providers?.freeLLMModels?.is_configured ? "Configured (enter new key to rotate)" : "Paste API key from FreeLLMAPI app..."}
                 />
               </label>
-              <button type="submit" className="primary" disabled={freeLlmBusy}>
+              <button title="Connect to the free model gateway and load its models" type="submit" className="primary" disabled={freeLlmBusy}>
                 {freeLlmBusy ? "Connecting..." : "Connect & Sync Free Models"}
               </button>
             </form>
@@ -2615,7 +2615,7 @@ export function Settings() {
                   <input type="checkbox" checked={insertAsPrimary} onChange={(e) => setInsertAsPrimary(e.target.checked)} />
                   <span className="small">Insert as #1 Primary</span>
                 </label>
-                <button type="submit" className="primary">+ Add to {activePipeline}</button>
+                <button title="Add this model to the list" type="submit" className="primary">+ Add to {activePipeline}</button>
               </div>
             </form>
           </div>
@@ -2634,10 +2634,10 @@ export function Settings() {
                 </p>
               </div>
               <div className="row wrap">
-                <button type="button" className="ghost" onClick={() => void handleReloadEnvFromDisk()} disabled={envReloading || envLoading}>
+                <button title="Read the .env settings file again" type="button" className="ghost" onClick={() => void handleReloadEnvFromDisk()} disabled={envReloading || envLoading}>
                   <Icon name="refresh" size={15} /> {envReloading ? "Reloading..." : "Reload from Disk"}
                 </button>
-                <button type="button" className="primary" onClick={() => void handleSaveEnv()} disabled={envSaving || envLoading || pendingEnvCount === 0}>
+                <button title="Save the changed settings to the .env file and use them" type="button" className="primary" onClick={() => void handleSaveEnv()} disabled={envSaving || envLoading || pendingEnvCount === 0}>
                   {envSaving ? "Saving & Reloading..." : pendingEnvCount > 0 ? `Save & Hot-Reload .env (${pendingEnvCount})` : "Save & Hot-Reload .env"}
                 </button>
               </div>
@@ -2669,7 +2669,7 @@ export function Settings() {
               </search>
               <div className="pipeline-pills" role="group" aria-label="Environment categories">
                 {ENV_CATEGORIES.map((cat) => (
-                  <button
+                  <button title="Show only this group of settings"
                     key={cat}
                     type="button"
                     className={`pipeline-pill ${envCategory === cat ? "active" : ""}`}
@@ -2775,7 +2775,7 @@ export function Settings() {
                   <input type="checkbox" checked={newEnvSecret} onChange={(e) => setNewEnvSecret(e.target.checked)} />
                   <span className="small">Treat as masked secret</span>
                 </label>
-                <button type="submit" className="primary" disabled={!envLoaded}>+ Add Variable</button>
+                <button title="Add a new setting to the .env file" type="submit" className="primary" disabled={!envLoaded}>+ Add Variable</button>
               </div>
             </form>
           </div>
@@ -2793,7 +2793,7 @@ export function Settings() {
                   <code>Streamable HTTP</code>, probe connections, and govern per-tool execution access.
                 </p>
               </div>
-              <button
+              <button title="Load the MCP servers and their tools again"
                 type="button"
                 className="ghost"
                 onClick={() => void loadMcp()}
@@ -2834,7 +2834,7 @@ export function Settings() {
                     </p>
                     {oauthChallenge.auth_url && (
                       <div className="row wrap" style={{ gap: "8px" }}>
-                        <button
+                        <button title="Open the sign-in page of this service"
                           type="button"
                           className="primary"
                           onClick={() => void triggerMcpOAuthFlow(oauthChallenge)}
@@ -2859,7 +2859,7 @@ export function Settings() {
                     />
                     <div className="row wrap" style={{ justifyContent: "space-between", gap: "8px" }}>
                       {oauthChallenge.auth_help_url ? (
-                        <button
+                        <button title="Open the page where you get the access key"
                           type="button"
                           className="ghost"
                           onClick={() => void openExternal(oauthChallenge.auth_help_url!)}
@@ -2867,7 +2867,7 @@ export function Settings() {
                           Get Token / Open Provider Site ↗
                         </button>
                       ) : <span />}
-                      <button type="submit" className="primary" disabled={authorizingMcp || !authTokenInput.trim()}>
+                      <button title="Connect this service with the key you entered" type="submit" className="primary" disabled={authorizingMcp || !authTokenInput.trim()}>
                         {authorizingMcp ? "Connecting..." : "Authorize & Connect Live"}
                       </button>
                     </div>
@@ -2885,7 +2885,7 @@ export function Settings() {
               footer={
                 inspectedTool && (
                   <>
-                    <button
+                    <button title="Allow or forbid ULTRON to use this tool"
                       type="button"
                       className="ghost"
                       onClick={() => {
@@ -2898,7 +2898,7 @@ export function Settings() {
                     >
                       {inspectedTool.tool.enabled ? "Disable Tool" : "Enable Tool"}
                     </button>
-                    <button type="button" className="primary" onClick={() => setInspectedTool(null)}>
+                    <button title="Close the tool details" type="button" className="primary" onClick={() => setInspectedTool(null)}>
                       Close
                     </button>
                   </>
@@ -2989,7 +2989,7 @@ export function Settings() {
                             />
                             <span className="small">{srv.enabled ? "Enabled" : "Disabled"}</span>
                           </label>
-                          <button
+                          <button title="Test whether this MCP server answers"
                             type="button"
                             className="ghost"
                             onClick={() => void handleTestMcpServer(srv)}
@@ -2998,7 +2998,7 @@ export function Settings() {
                             <Icon name="bolt" size={14} /> {isTesting ? "Testing..." : "Test Connection"}
                           </button>
                           {(srv.transport !== "stdio" || /brave/i.test(srv.id)) && (!st?.connected || st?.status === "error") && (
-                            <button
+                            <button title="Sign in to the service behind this MCP server"
                               type="button"
                               className="primary"
                               onClick={() => void handleStartServerAuth(srv)}
@@ -3007,7 +3007,7 @@ export function Settings() {
                               🔑 Sign in / Authorize
                             </button>
                           )}
-                          <button
+                          <button title="Change the settings of this MCP server"
                             type="button"
                             className="ghost"
                             onClick={() => startEditMcpServer(srv)}
@@ -3083,7 +3083,7 @@ export function Settings() {
               </div>
               <div className="row" style={{ gap: "6px" }}>
                 {(["all", "global", "local"] as const).map((s) => (
-                  <button
+                  <button title="Search in this place"
                     key={s}
                     type="button"
                     className={mktScope === s ? "primary" : "ghost"}
@@ -3110,7 +3110,7 @@ export function Settings() {
                   }
                 }}
               />
-              <button type="button" className="primary" onClick={() => void loadMarketplace(mktQuery, mktScope)} disabled={mktLoading}>
+              <button title="Search for MCP servers and plugins" type="button" className="primary" onClick={() => void loadMarketplace(mktQuery, mktScope)} disabled={mktLoading}>
                 {mktLoading ? "Searching..." : "Search"}
               </button>
             </div>
@@ -3126,7 +3126,7 @@ export function Settings() {
                           {item.transport} · {item.source}
                         </div>
                       </div>
-                      <button
+                      <button title="Add this MCP server to ULTRON and connect it"
                         type="button"
                         className={isInstalled ? "ghost" : "primary"}
                         disabled={connectingMktId === item.id}
@@ -3175,7 +3175,7 @@ export function Settings() {
               placeholder='{"mcpServers": {"server-name": {"command": "npx", "args": [...]}}}'
               style={{ width: "100%", fontFamily: "monospace", fontSize: "12px", marginBottom: "8px" }}
             />
-            <button
+            <button title="Add the MCP servers from the pasted Claude JSON"
               type="button"
               className="primary"
               onClick={() => void handleImportClaudeJson()}
@@ -3189,7 +3189,7 @@ export function Settings() {
             <div className="row between wrap" style={{ marginBottom: "10px" }}>
               <h3>{editingMcpId ? `Edit MCP Server (${mcpFormName})` : "Add MCP Server"}</h3>
               {editingMcpId && (
-                <button type="button" className="ghost" onClick={resetMcpForm}>
+                <button title="Stop editing without saving" type="button" className="ghost" onClick={resetMcpForm}>
                   Cancel Edit
                 </button>
               )}
@@ -3259,7 +3259,7 @@ export function Settings() {
                   <div className="col" style={{ gap: "8px" }}>
                     <div className="row between">
                       <span className="small muted">Environment Variables (secret values stay masked)</span>
-                      <button
+                      <button title="Add an environment variable for this server"
                         type="button"
                         className="ghost"
                         style={{ padding: "3px 8px", fontSize: "12px" }}
@@ -3310,7 +3310,7 @@ export function Settings() {
                           />
                           <span className="small">Secret</span>
                         </label>
-                        <button
+                        <button title="Remove this environment variable"
                           type="button"
                           className="ghost danger-btn"
                           onClick={() => setMcpFormEnvRows((prev) => prev.filter((_, i) => i !== idx))}
@@ -3338,7 +3338,7 @@ export function Settings() {
                   <div className="col" style={{ gap: "8px" }}>
                     <div className="row between">
                       <span className="small muted">HTTP Headers (auth tokens stay masked)</span>
-                      <button
+                      <button title="Add an HTTP header for this server"
                         type="button"
                         className="ghost"
                         style={{ padding: "3px 8px", fontSize: "12px" }}
@@ -3389,7 +3389,7 @@ export function Settings() {
                           />
                           <span className="small">Secret</span>
                         </label>
-                        <button
+                        <button title="Remove this HTTP header"
                           type="button"
                           className="ghost danger-btn"
                           onClick={() => setMcpFormHeaderRows((prev) => prev.filter((_, i) => i !== idx))}
@@ -3403,7 +3403,7 @@ export function Settings() {
               )}
 
               <div className="row">
-                <button type="submit" className="primary" disabled={mcpSaving}>
+                <button title="Save this MCP server" type="submit" className="primary" disabled={mcpSaving}>
                   {mcpSaving ? "Saving..." : editingMcpId ? "Save Server Changes" : "+ Add MCP Server"}
                 </button>
               </div>
@@ -3442,7 +3442,7 @@ export function Settings() {
                     style={{ width: "200px" }}
                   />
                 )}
-                <button
+                <button title="Stop all AI agents at once, or let them work again"
                   type="button"
                   className={governor.global_halted ? "swarm-resume-btn" : "swarm-kill-btn"}
                   onClick={() => void handleHaltOrResume()}
@@ -3451,7 +3451,7 @@ export function Settings() {
                   <Icon name={governor.global_halted ? "play" : "stop"} size={15} />{" "}
                   {governor.global_halted ? "RESUME AIs" : "HALT ALL AIs"}
                 </button>
-                <button
+                <button title="Load the agent status again"
                   type="button"
                   className="ghost"
                   onClick={() => void loadSwarm()}
@@ -3499,7 +3499,7 @@ export function Settings() {
                     aria-label="Daily budget USD"
                     style={{ width: "96px" }}
                   />
-                  <button type="submit" className="ghost" disabled={swarmSaving || !swarmLoaded}>
+                  <button title="Save the daily limits for AI use" type="submit" className="ghost" disabled={swarmSaving || !swarmLoaded}>
                     Update Budget
                   </button>
                 </form>
@@ -3510,7 +3510,7 @@ export function Settings() {
                   <strong>Privacy Mode</strong>
                 </div>
                 <div className="row wrap" style={{ gap: "8px" }}>
-                  <button
+                  <button title="Allow both local and cloud models"
                     type="button"
                     className={governor.privacy_mode === "balanced" ? "primary" : "ghost"}
                     onClick={() => void handlePrivacyModeChange("balanced")}
@@ -3518,7 +3518,7 @@ export function Settings() {
                   >
                     Balanced
                   </button>
-                  <button
+                  <button title="Use only models on this PC, nothing in the cloud"
                     type="button"
                     className={governor.privacy_mode === "local_only" ? "primary" : "ghost"}
                     onClick={() => void handlePrivacyModeChange("local_only")}
@@ -3545,7 +3545,7 @@ export function Settings() {
                   Enable or disable specialist agents in the delegation swarm or register custom A2A endpoints.
                 </p>
               </div>
-              <button
+              <button title="Open or close the form for a new agent"
                 type="button"
                 className="ghost"
                 onClick={() => setShowAddAgentForm((v) => !v)}
@@ -3603,7 +3603,7 @@ export function Settings() {
                   </label>
                 </div>
                 <div className="row" style={{ marginTop: "10px" }}>
-                  <button type="submit" className="primary" disabled={swarmSaving || !swarmLoaded}>
+                  <button title="Save the new agent" type="submit" className="primary" disabled={swarmSaving || !swarmLoaded}>
                     Save Custom Agent
                   </button>
                 </div>
@@ -3684,7 +3684,7 @@ export function Settings() {
                 aria-label="Swarm test goal"
                 style={{ flex: 1, minWidth: "240px" }}
               />
-              <button
+              <button title="Let several agents work on this goal together"
                 type="submit"
                 className="primary"
                 disabled={swarmRunning || !swarmGoalInput.trim() || governor.global_halted}
@@ -3818,10 +3818,10 @@ export function Settings() {
               You can lower the roast level at any time in Settings or say <code>bas kar</code> / <code>serious ho ja</code> in chat or voice.
             </p>
             <div className="row" style={{ marginTop: "1.2rem", gap: "0.5rem" }}>
-              <button className="primary" onClick={handleConfirmOptIn}>
+              <button title="Agree to the stronger jokes and switch them on" className="primary" onClick={handleConfirmOptIn}>
                 I Agree & Unlock
               </button>
-              <button className="ghost" onClick={handleCancelOptIn}>
+              <button title="Close without changing anything" className="ghost" onClick={handleCancelOptIn}>
                 Cancel
               </button>
             </div>

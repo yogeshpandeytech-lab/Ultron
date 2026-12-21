@@ -6,6 +6,7 @@ import hmac
 import io
 import json
 import logging
+import re
 import time
 import wave
 from uuid import UUID, uuid4
@@ -24,9 +25,13 @@ from app.core.origin_validation import validate_websocket_handshake
 from app.core.sanitizer import mask_secrets
 from app.core.security import ROLE_CLAIM
 from app.nexus.application.factory import build_nexus_orchestrator
-from app.nexus.application.fast_router import FastIntentRouter
+from app.nexus.application.fast_router import FastIntentRouter, is_invented_transcript, is_screen_action
+from app.nexus.application.transcript_fix import fix_transcript
 from app.nexus.application.llm_adapter import NexusLLMAdapter
 from app.nexus.application.orchestrator import is_sensitive_window
+from app.nexus.application.spoken_status import for_voice, narrate
+from app.nexus.application.voice_approval import parse_decision
+from app.services.laptop_watch import expand_order
 from app.nexus.domain.events import NexusCommandProgress, NexusCommandResult
 from app.nexus.infrastructure.redis_repository import NexusRedisRepository
 from app.nexus.infrastructure.transport import WebSocketNexusTransport
@@ -34,6 +39,8 @@ from app.providers.llm.orchestrator import LLMOrchestrator
 from app.core.fallback_notifier import reset_fallback_callback, set_fallback_callback
 from app.core.pipeline_telemetry import emit_pipeline_stage
 from app.providers.speech.early_transcriber import EarlyTranscriber
+from app.services.model_router_service import get_model_router_service
+from app.providers.speech.local_first_tts import chunk_text_for_tts
 from app.providers.speech.fast_stt_provider import FastHybridSTTProvider
 from app.providers.speech.local_first_tts import LocalFirstTTSProvider
 from app.providers.speech.tts_edge_provider import EdgeTTSProvider
@@ -104,12 +111,46 @@ def _pcm16_to_wav_bytes(pcm_bytes: bytes, *, rate: int = 16000, channels: int = 
     return buf.getvalue()
 
 
+async def say_to_owner(text: str) -> None:
+    """Say something ULTRON noticed by itself (laptop watch)."""
+    from app.services.laptop_watch import say
+
+    await say(text, lambda line: _tts_provider.generate_speech(line, language="hi"), _orchestrator.is_working)
+
+
+_STOP_WORK_RE = re.compile(
+    r"^(?:ultron[, ]*)?(?:please\s+)?(?:stop|cancel|abort|ruko|ruk\s*ja+o?|rok\s*do|rehne\s*do|band\s*k(?:a)?ro|kaam\s+(?:rok\s*do|band\s*k(?:a)?ro)"
+    r"|रुको|रुक\s*जाओ|रोक\s*दो|रहने\s*दो|बंद\s*करो)(?:\s+(?:it|now|the\s+task|this|task|abhi))?[.!।]*$",
+    re.IGNORECASE,
+)
+
+# Voice turns whose task keeps running after the user started to speak again.
+_background_voice_tasks: set[asyncio.Task] = set()
+
+
+def _let_go_of_voice_task(task: asyncio.Task | None, user_id: str) -> bool:
+    """Speaking silences ULTRON's voice, but must not kill a task it is carrying out. True if it was only talking."""
+    if task is None or task.done():
+        return False
+    if _orchestrator.is_working(user_id):
+        _background_voice_tasks.add(task)
+        task.add_done_callback(_background_voice_tasks.discard)
+        return False
+    task.cancel()
+    return True
+
+
 def _make_early_transcriber(rate: int = 16000) -> EarlyTranscriber:
     """Create an EarlyTranscriber bound to a fixed sample rate without loop closure aliasing."""
     sample_rate = max(8000, int(rate))
 
     async def _run_early_stt(pcm_snapshot: bytes) -> str:
         wav_bytes = _pcm16_to_wav_bytes(pcm_snapshot, rate=sample_rate)
+        # A local model cannot be stopped once started, so early guesses would pile up on the CPU
+        # and push the real transcription past its time limit.
+        chain = get_model_router_service().get_chain("stt")
+        if chain and chain[0].is_local:
+            return ""
         res = await _stt_provider.transcribe(wav_bytes, filename="early.wav")
         return str(res.get("transcript") or "")
 
@@ -127,6 +168,7 @@ async def _handle_audio(
     silent_mode: bool = False,
     audio_filename: str = "audio.webm",
     early_transcriber: EarlyTranscriber | None = None,
+    open_prompt: tuple[str, str] | None = None,
 ) -> None:
     voice_task_id = f"VOICE-{uuid4().hex[:6].upper()}"
     await emit_pipeline_stage(
@@ -203,7 +245,7 @@ async def _handle_audio(
         return
 
     transcription = str(transcription_result.get("transcript", "")).strip()
-    if not transcription:
+    if not transcription or is_invented_transcript(transcription):
         await websocket_manager.send_json(
             connection,
             {"type": "nexus.error", "error_code": "NO_SPEECH", "message": "No clear speech detected. Please speak again."},
@@ -224,14 +266,110 @@ async def _handle_audio(
         route=str(transcription_result.get("provider", "stt")),
         latency_ms=stt_ms,
     )
+    # Speech-to-text mishears and speech rambles: a model turns it into a clear instruction first.
+    # Commands already understood as they are (and approvals) skip this, so they stay instant.
+    order = expand_order(transcription)  # "jawab bhej do": the reply ULTRON spoke about
+    is_order = order != transcription
+    transcription = order
+    if (
+        not is_order
+        and not (open_prompt and parse_decision(transcription) is not None)
+        and FastIntentRouter().match_plan(transcription) is None
+    ):
+        await websocket_manager.send_json(
+            connection,
+            {"type": "nexus.voice.status", "status": "processing", "message": "Understanding your instruction..."},
+        )
+        corrected = await fix_transcript(transcription)
+        if corrected != transcription:
+            logger.info("Transcript corrected by model (%d -> %d chars)", len(transcription), len(corrected))
+            transcription = corrected
     await websocket_manager.send_json(
         connection,
         {"type": "nexus.voice.transcript", "text": transcription},
     )
+    # An approval prompt was on screen when the user started speaking: "approve" / "cancel" answers it.
+    decision = parse_decision(transcription) if open_prompt else None
+    if open_prompt and decision is not None:
+        plan_id, segment_id = open_prompt
+        await websocket_manager.send_json(
+            connection, {"type": "nexus.task.confirmation_decided", "plan_id": plan_id, "approved": decision}
+        )
+
+        async def _run_voice_decision() -> None:
+            try:
+                decided = await _orchestrator.confirm_task_segment(
+                    user_id=user_id, plan_id=plan_id, segment_id=segment_id, approved=decision
+                )
+                await websocket_manager.send_to_user(user_id, decided, channel="nexus")
+            except Exception as exc:
+                logger.error("Voice approval failed for user %s: %s", user_id, type(exc).__name__)
+                await websocket_manager.send_to_user(
+                    user_id,
+                    {"type": "nexus.task.failed", "plan_id": plan_id, "error": str(exc), "message": str(exc)},
+                    channel="nexus",
+                )
+
+        # Its own task: speaking again must not cancel the work that was just approved.
+        _orchestrator.register_task(user_id, asyncio.create_task(_run_voice_decision()))
+        await websocket_manager.send_json(
+            connection, {"type": "nexus.voice.status", "status": "idle", "message": "Standing by for voice input."}
+        )
+        return
+    if _orchestrator.is_working(user_id):
+        # A task is running: "stop" ends it, anything else is a further instruction for it.
+        if _STOP_WORK_RE.match(transcription):
+            await websocket_manager.send_json(connection, await _orchestrator.abort_task(user_id=user_id))
+            note = "Theek hai, kaam rok diya."
+        else:
+            _orchestrator.add_live_instruction(user_id, transcription)
+            note = "Samajh gaya, isi kaam mein jod raha hoon."
+        logger.info("Voice during a running task: %s", "stop" if note.startswith("Theek") else "added to the task")
+        await websocket_manager.send_json(connection, {"type": "nexus.voice.response", "text": note})
+        await websocket_manager.send_json(
+            connection, {"type": "nexus.voice.status", "status": "idle", "message": note}
+        )
+        return
     await websocket_manager.send_json(
         connection,
         {"type": "nexus.voice.status", "status": "thinking", "message": "ULTRON is processing..."},
     )
+
+    async def _reopen_mic_once_working() -> None:
+        """Hands-free listens only while the voice state is idle, so free it as soon as the task runs."""
+        for _ in range(120):
+            await asyncio.sleep(0.5)
+            if turn_task is None or turn_task.done():
+                return
+            if _orchestrator.is_working(user_id):
+                await asyncio.sleep(1.0)  # an instant command answers by itself
+                if _orchestrator.is_working(user_id) and not turn_task.done():
+                    await websocket_manager.send_json(
+                        connection,
+                        {"type": "nexus.voice.status", "status": "idle", "message": "Working. You can keep talking."},
+                    )
+                return
+
+    turn_task = asyncio.current_task()
+    mic_task = asyncio.create_task(_reopen_mic_once_working())
+    _background_voice_tasks.add(mic_task)
+    mic_task.add_done_callback(_background_voice_tasks.discard)
+    replying = False
+
+    async def _speak_update(text: str) -> None:
+        audio = await _tts_provider.generate_speech(for_voice(text), language="hi")
+        if replying or turn_task is None or turn_task.done():
+            return
+        # The app skips the sound that follows while the user is speaking or a reply is playing.
+        await websocket_manager.send_json(connection, {"type": "nexus.voice.progress", "text": text})
+        await websocket_manager.send_bytes(connection, audio)
+
+    if not silent_mode:
+        status_task = asyncio.create_task(
+            narrate(user_id, _speak_update, lambda: not replying and turn_task is not None and not turn_task.done())
+        )
+        _background_voice_tasks.add(status_task)
+        status_task.add_done_callback(_background_voice_tasks.discard)
     reply_text = ""
     masking_note = None
     try:
@@ -246,7 +384,7 @@ async def _handle_audio(
         active_app=get_foreground_app_name(),
         user_id=user_id,
     )
-    if fast_match is not None:
+    if is_order or fast_match is not None or is_screen_action(transcription):
         await emit_pipeline_stage(
             user_id=user_id,
             task_id=voice_task_id,
@@ -256,7 +394,7 @@ async def _handle_audio(
             status="completed",
             node_pct=100,
             overall_pct=60,
-            subtitle=f"Matched {fast_match.action}",
+            subtitle=f"Matched {fast_match.action}" if fast_match else "Screen action",
             route="fast_router",
         )
         try:
@@ -315,6 +453,7 @@ async def _handle_audio(
         reply_text = result.answer or "I could not find an answer."
         masking_note = result.masking_note
 
+    replying = True  # from here on the answer itself is spoken
     voice_resp = {"type": "nexus.voice.response", "text": reply_text}
     if masking_note:
         voice_resp["masking_note"] = masking_note
@@ -375,10 +514,13 @@ async def _handle_audio(
         is_hinglish_or_hi = effective_lang in ("hinglish", "hi")
         default_fallback = "Aapka kaam ho gaya." if is_hinglish_or_hi else "I have processed your request."
         tts_text = prepare_tts_text(reply_text, max_sentences=4) or default_fallback
-        audio_response = await _tts_provider.generate_speech(
-            tts_text,
-            language=transcription_result.get("language") or effective_lang,
-        )
+        # One sentence at a time: the first one plays while the rest are still being made.
+        chunks = chunk_text_for_tts(tts_text, max_chars=90) or [tts_text]
+        speech_language = transcription_result.get("language") or effective_lang
+        await websocket_manager.send_json(connection, {"type": "nexus.voice.audio_stream", "chunks": len(chunks)})
+        for chunk in chunks:
+            audio_response = await _tts_provider.generate_speech(chunk, language=speech_language)
+            await websocket_manager.send_bytes(connection, audio_response)
         await emit_pipeline_stage(
             user_id=user_id,
             task_id=voice_task_id,
@@ -392,7 +534,6 @@ async def _handle_audio(
             route="tts_chain",
             latency_ms=round((time.perf_counter() - t_tts0) * 1000),
         )
-        await websocket_manager.send_bytes(connection, audio_response)
         await emit_pipeline_stage(
             user_id=user_id,
             task_id=voice_task_id,
@@ -542,6 +683,7 @@ async def nexus_websocket(
         early_pcm_buffer = bytearray()
         audio_recording = False
         audio_filename = "audio.webm"
+        open_prompt: tuple[str, str] | None = None
         active_voice_task: asyncio.Task | None = None
         while True:
             incoming = await websocket.receive()
@@ -747,9 +889,8 @@ async def nexus_websocket(
                 continue
 
             if message_type in ("nexus.voice.interrupt", "nexus.barge_in"):
-                if active_voice_task and not active_voice_task.done():
-                    active_voice_task.cancel()
-                    active_voice_task = None
+                _let_go_of_voice_task(active_voice_task, user_id)
+                active_voice_task = None
                 audio_buffer.clear()
                 audio_recording = False
                 await websocket_manager.send_json(
@@ -770,9 +911,9 @@ async def nexus_websocket(
                     })
                     continue
                 # If bot is currently speaking or synthesizing, barge in immediately
-                if active_voice_task and not active_voice_task.done():
-                    active_voice_task.cancel()
-                    active_voice_task = None
+                was_talking = _let_go_of_voice_task(active_voice_task, user_id)
+                active_voice_task = None
+                if was_talking:
                     await websocket_manager.send_json(
                         connection,
                         {"type": "nexus.voice.interrupted", "message": "Voice synthesis cancelled by barge-in."},
@@ -817,6 +958,10 @@ async def nexus_websocket(
                 if bool(message.get("early_stt", False)):
                     early_transcriber = _make_early_transcriber(int(message.get("rate") or 16000))
                 audio_recording = True
+                # Only the device that shows the prompt may answer it; a paired controller may not.
+                is_controller = connection.is_authenticated_device and connection.device_role == "controller"
+                prompt_ids = (str(message.get("confirm_plan_id") or ""), str(message.get("confirm_segment_id") or ""))
+                open_prompt = prompt_ids if all(prompt_ids) and not is_controller else None
                 await websocket_manager.send_json(
                     connection,
                     {"type": "nexus.voice.status", "status": "listening", "message": "Listening..."},
@@ -841,6 +986,16 @@ async def nexus_websocket(
                 if len(early_pcm_buffer) + len(pcm_chunk) <= max_pcm_bytes:
                     early_pcm_buffer.extend(pcm_chunk)
                     early_transcriber.feed(pcm_chunk, early_pcm_buffer)
+                continue
+
+            if message_type == "audio.cancel":
+                # The client heard no speech: drop the turn without transcribing it.
+                audio_recording = False
+                audio_buffer.clear()
+                early_pcm_buffer.clear()
+                if early_transcriber is not None:
+                    early_transcriber._discard_early()
+                    early_transcriber = None
                 continue
 
             if message_type == "audio.end":
@@ -891,6 +1046,7 @@ async def nexus_websocket(
                         silent_mode=silent_mode,
                         audio_filename=audio_filename,
                         early_transcriber=turn_early,
+                        open_prompt=open_prompt,
                     )
                 )
                 continue
@@ -901,9 +1057,9 @@ async def nexus_websocket(
                     continue
                 # Barge-in: interrupt active speech synthesis/playback when typing a command
                 # Notice: ONLY speech is cancelled; running orchestrator desktop tasks are NEVER cancelled by typing
-                if active_voice_task and not active_voice_task.done():
-                    active_voice_task.cancel()
-                    active_voice_task = None
+                was_talking = _let_go_of_voice_task(active_voice_task, user_id)
+                active_voice_task = None
+                if was_talking:
                     await websocket_manager.send_json(
                         connection,
                         {"type": "nexus.voice.interrupted", "message": "Interrupted by text command."},

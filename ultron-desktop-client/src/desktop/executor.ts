@@ -1,5 +1,6 @@
 import { isTauri, openExternal, tauriInvoke } from "../lib/tauri.ts";
 import { ensureFrameUnderLimit } from "../lib/remoteViewing.ts";
+import { buildYouTubeTabScript, describeTabResult, parseTabResult, youTubeTarget } from "./youtubeTab.ts";
 import { finishScan, getPrivacySettings, runScanLight, runScanRaw, type AllowlistEntry, type UiElement, type UiScan } from "./uiScan.ts";
 
 interface ScreenObservation {
@@ -444,8 +445,25 @@ async function dispatch(action: string, parameters: Record<string, unknown>): Pr
       // The opener plugin gets the URL whole; `cmd /C start` would cut it at the first "&".
       const url = pick(parameters, "url");
       if (!/^https?:\/\//i.test(url)) throw new Error("Only HTTP/HTTPS URLs are allowed");
-      await openExternal(url);
-      return { status: "success", action, output: `Opened ${url}` };
+      const yt = youTubeTarget(url);
+      if (!yt) {
+        await openExternal(url);
+        return { status: "success", action, output: `Opened ${url}` };
+      }
+      const play = yt.isSearch && (parameters.play === true || parameters.play === "true");
+      const tab = async (alreadyOpened: boolean) => {
+        try {
+          return parseTabResult(await runShell(buildYouTubeTabScript(psText(yt.url), { home: yt.home, play, alreadyOpened })));
+        } catch {
+          return "NONE" as const; // UI Automation unavailable: behave as before
+        }
+      };
+      let result = await tab(false);
+      if (result === "NONE" || result === "NOFOCUS") {
+        await openExternal(url);
+        result = play ? await tab(true) : "NONE";
+      }
+      return { status: "success", action, output: describeTabResult(result, url) };
     }
     case "app.close": {
       const out = await runShell(buildCloseAppCommand(parameters));

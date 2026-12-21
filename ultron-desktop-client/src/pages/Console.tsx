@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent, useRef } from "react";
 import { useNexus } from "../hooks/NexusProvider";
 import { StatusPill } from "../components/StatusPill";
 import { Orb } from "../components/Orb";
@@ -52,10 +52,10 @@ function ClarificationCard() {
           <input value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder="Optional instruction (e.g. a command to run)" />
           <div className="row wrap">
             {c.actions.map((a) => (
-              <button key={a.id} className={a.id === "cancel" ? "ghost danger-btn" : "ghost"} onClick={() => reply({ action: a.id, instruction })}>{a.label}</button>
+              <button title="Continue the task with this option" key={a.id} className={a.id === "cancel" ? "ghost danger-btn" : "ghost"} onClick={() => reply({ action: a.id, instruction })}>{a.label}</button>
             ))}
             {instruction.trim() && (
-              <button type="button" className="primary" onClick={() => reply({ action: "custom", instruction })}>Run Custom Instruction</button>
+              <button title="Continue the task with the instruction you typed" type="button" className="primary" onClick={() => reply({ action: "custom", instruction })}>Run Custom Instruction</button>
             )}
             <button type="button" className="ghost danger-btn" onClick={() => void n.abortTask()} title="Abort and dismiss this task">Cancel / Dismiss</button>
           </div>
@@ -63,8 +63,8 @@ function ClarificationCard() {
       )}
       {c.params.length > 0 && c.actions.length === 0 && (
         <div className="row wrap">
-          <button className="primary" onClick={() => reply({})}>Continue</button>
-          <button type="button" className="ghost danger-btn" onClick={() => void n.abortTask()}>Cancel / Dismiss</button>
+          <button title="Let the task carry on as it is" className="primary" onClick={() => reply({})}>Continue</button>
+          <button title="Stop this task completely" type="button" className="ghost danger-btn" onClick={() => void n.abortTask()}>Cancel / Dismiss</button>
         </div>
       )}
     </div>
@@ -74,6 +74,7 @@ function ClarificationCard() {
 /** Voice & Autonomous Tasks Console: Push-to-talk voice orb, desktop task automation stepper, and emergency stop. */
 export function Console() {
   const n = useNexus();
+  const pressedAt = useRef(0);
   const toast = useToast();
   const [query, setQuery] = useState("");
   const [macros, setMacros] = useState<MacroRecord[]>([]);
@@ -154,14 +155,14 @@ export function Console() {
         <h2>Voice &amp; Tasks</h2>
         <div className="row">
           <StatusPill label={connected ? "Core online" : n.link} tone={connected ? "ok" : n.link === "connecting" ? "warn" : "bad"} title={n.linkError} />
-          {!connected && <button className="ghost" onClick={n.reconnect}>Reconnect</button>}
+          {!connected && <button title="Connect to the ULTRON backend again" className="ghost" onClick={n.reconnect}>Reconnect</button>}
         </div>
       </header>
       {n.linkError && <div className="alert">{n.linkError}</div>}
       {n.fallbackNotice && (
         <div className="callout danger row between" style={{ padding: "8px 12px", marginBottom: "10px", borderRadius: "10px" }}>
           <span style={{ fontSize: "0.85rem" }}><Icon name="alert" size={14} /> {n.fallbackNotice}</span>
-          <button type="button" className="ghost" style={{ padding: "2px 8px", fontSize: "0.75rem" }} onClick={n.dismissFallback}>Dismiss</button>
+          <button title="Hide this notice" type="button" className="ghost" style={{ padding: "2px 8px", fontSize: "0.75rem" }} onClick={n.dismissFallback}>Dismiss</button>
         </div>
       )}
 
@@ -173,8 +174,8 @@ export function Console() {
           </p>
           <pre className="params">{JSON.stringify(n.confirmation.parameters, null, 2)}</pre>
           <div className="row">
-            <button className="primary" onClick={() => n.decide(true)}><Icon name="check" /> Approve</button>
-            <button className="ghost" onClick={() => n.decide(false)}><Icon name="x" /> Decline</button>
+            <button title="Allow this step and let ULTRON carry it out" className="primary" onClick={() => n.decide(true)}><Icon name="check" /> Approve</button>
+            <button title="Do not allow this step" className="ghost" onClick={() => n.decide(false)}><Icon name="x" /> Decline</button>
           </div>
         </div>
       )}
@@ -237,7 +238,7 @@ export function Console() {
             </div>
           )}
           <div className="row" style={{ gap: "8px", marginTop: "8px" }}>
-            <button
+            <button title="Talk to ULTRON: click and speak, it stops when you stop. Or hold, speak and release"
               className={`mic ${n.recording ? "live" : ""}`}
               disabled={!connected || (voiceBusy && !n.handsFreeMode)}
               onPointerDown={(e) => {
@@ -246,13 +247,24 @@ export function Console() {
                 } catch {
                   /* ignore */
                 }
+                if (n.recording) {
+                  pressedAt.current = 0;
+                  n.stopRecording();
+                  return;
+                }
+                pressedAt.current = Date.now();
                 void n.startRecording();
               }}
-              onPointerUp={n.stopRecording}
+              onPointerUp={() => {
+                if (!pressedAt.current) return;
+                // Held: send on release. Clicked: keep listening until the speaker goes quiet.
+                if (Date.now() - pressedAt.current > 600) n.stopRecording();
+                else n.stopOnSilence();
+              }}
               onPointerCancel={n.stopRecording}
               style={{ flex: 1 }}
             >
-              <Icon name="mic" size={20} /> {n.recording ? "Release to send" : "Hold to talk"}
+              <Icon name="mic" size={20} /> {n.recording ? "Listening… release or click to send" : "Click or hold to talk"}
             </button>
             {n.voice === "speaking" && (
               <button type="button" className="ghost danger-btn" onClick={n.interruptSpeech} title="Interrupt speech (Barge-in)">
@@ -281,7 +293,7 @@ export function Console() {
           <div className="row between">
             <h3>Autonomous Task &amp; Command Bar</h3>
             {running && (
-              <button type="button" className="ghost danger-btn" style={{ padding: "4px 10px", fontSize: "0.8rem" }} onClick={() => void n.abortTask()}>
+              <button title="Stop the running task now" type="button" className="ghost danger-btn" style={{ padding: "4px 10px", fontSize: "0.8rem" }} onClick={() => void n.abortTask()}>
                 <Icon name="stop" size={14} /> Abort Task
               </button>
             )}
@@ -300,23 +312,23 @@ export function Console() {
               placeholder="e.g. /search latest AI models or open notepad"
               disabled={!connected || running}
             />
-            <button className="primary" disabled={!connected || running || !query.trim()}>
+            <button title="Give the typed task to ULTRON" className="primary" disabled={!connected || running || !query.trim()}>
               {running ? "Running..." : "Run"}
             </button>
           </form>
 
           <div className="row wrap" style={{ gap: "6px", marginTop: "6px" }}>
-            <button type="button" className="ghost" style={{ fontSize: "0.75rem", padding: "2px 6px" }} onClick={() => handleQuickCommand("/search ")}>
+            <button title="Put /search in the box: search the web for what you type after it" type="button" className="ghost" style={{ fontSize: "0.75rem", padding: "2px 6px" }} onClick={() => handleQuickCommand("/search ")}>
               🔍 /search &lt;query&gt;
             </button>
-            <button type="button" className="ghost" style={{ fontSize: "0.75rem", padding: "2px 6px" }} onClick={() => handleQuickCommand("/open ")}>
+            <button title="Put /open in the box: open the app you name after it" type="button" className="ghost" style={{ fontSize: "0.75rem", padding: "2px 6px" }} onClick={() => handleQuickCommand("/open ")}>
               🚀 /open &lt;app&gt;
             </button>
-            <button type="button" className="ghost" style={{ fontSize: "0.75rem", padding: "2px 6px" }} onClick={() => handleQuickCommand("/task ")}>
+            <button title="Put /task in the box: ULTRON plans and does the goal you type after it" type="button" className="ghost" style={{ fontSize: "0.75rem", padding: "2px 6px" }} onClick={() => handleQuickCommand("/task ")}>
               ⚡ /task &lt;goal&gt;
             </button>
             {running && (
-              <button type="button" className="ghost danger-btn" style={{ fontSize: "0.75rem", padding: "2px 6px" }} onClick={() => void n.abortTask()}>
+              <button title="Stop the running task now" type="button" className="ghost danger-btn" style={{ fontSize: "0.75rem", padding: "2px 6px" }} onClick={() => void n.abortTask()}>
                 ⏹ /stop
               </button>
             )}
@@ -337,7 +349,7 @@ export function Console() {
                     tone={n.task.status === "done" ? "ok" : n.task.status === "running" || n.task.status === "waiting" ? "warn" : "bad"}
                   />
                   {running && (
-                    <button type="button" className="ghost danger-btn" style={{ padding: "2px 6px", fontSize: "0.75rem" }} onClick={() => void n.abortTask()}>
+                    <button title="Stop the running task now" type="button" className="ghost danger-btn" style={{ padding: "2px 6px", fontSize: "0.75rem" }} onClick={() => void n.abortTask()}>
                       STOP
                     </button>
                   )}
@@ -439,9 +451,9 @@ export function Console() {
               {n.task.status !== "running" && n.task.status !== "waiting" && (
                 <div className="col" style={{ gap: "8px", marginTop: "10px" }}>
                   <div className="row wrap" style={{ gap: "8px" }}>
-                    <button className="ghost" onClick={n.dismissTask}>Clear Task</button>
+                    <button title="Remove this finished task from the screen" className="ghost" onClick={n.dismissTask}>Clear Task</button>
                     {canSaveTaskAsMacro(n.task.status, n.task.goal, n.task.steps) && !macroFormOpen && (
-                      <button type="button" className="primary" onClick={handleOpenSaveMacro}>
+                      <button title="Save these steps so ULTRON can repeat them later" type="button" className="primary" onClick={handleOpenSaveMacro}>
                         <Icon name="bolt" size={14} /> Save as Macro
                       </button>
                     )}
@@ -455,10 +467,10 @@ export function Console() {
                         disabled={macroSaving}
                         style={{ flex: "1 1 200px" }}
                       />
-                      <button type="submit" className="primary" disabled={macroSaving || !macroName.trim()}>
+                      <button title="Save the steps under this name" type="submit" className="primary" disabled={macroSaving || !macroName.trim()}>
                         {macroSaving ? "Saving..." : "Confirm Save"}
                       </button>
-                      <button type="button" className="ghost" onClick={() => setMacroFormOpen(false)} disabled={macroSaving}>
+                      <button title="Close without saving" type="button" className="ghost" onClick={() => setMacroFormOpen(false)} disabled={macroSaving}>
                         Cancel
                       </button>
                     </form>
@@ -472,7 +484,7 @@ export function Console() {
 
       <div className="card">
         <div className="row between wrap" style={{ gap: "8px" }}>
-          <button
+          <button title="Show or hide the tasks you saved to repeat"
             type="button"
             className="ghost"
             style={{ padding: "4px 8px", fontWeight: 600 }}
@@ -481,7 +493,7 @@ export function Console() {
           >
             {macrosOpen ? "▾" : "▸"} Saved Macros ({macros.length})
           </button>
-          <button
+          <button title="Load the saved tasks again"
             type="button"
             className="ghost"
             onClick={() => void refreshMacros()}
@@ -540,7 +552,7 @@ export function Console() {
         <div className="card">
           <div className="row between">
             <h3>Learned workflows</h3>
-            <button className="ghost" onClick={n.refreshWorkflows}><Icon name="refresh" /> Refresh</button>
+            <button title="Load the list again" className="ghost" onClick={n.refreshWorkflows}><Icon name="refresh" /> Refresh</button>
           </div>
           <div className="chips">
             {n.workflows.map((w) => (
@@ -555,7 +567,7 @@ export function Console() {
       <div className="card">
         <div className="row between">
           <h3>Activity</h3>
-          <button className="ghost" onClick={n.clearLog}>Clear</button>
+          <button title="Clear this log from the screen" className="ghost" onClick={n.clearLog}>Clear</button>
         </div>
         <ul className="log">
           {n.log.length === 0 && <li className="muted">No activity yet.</li>}
