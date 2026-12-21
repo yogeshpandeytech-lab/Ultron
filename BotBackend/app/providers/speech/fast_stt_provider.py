@@ -39,6 +39,11 @@ _CONTAINER_TO_EXT_MIME = {
 }
 
 
+_STT_HINT = (
+    "ULTRON voice command in Hinglish or English: YouTube pe gaana chalao, Teams kholo, "
+    "WhatsApp message bhejo, Notepad, Chrome, Outlook, settings, screenshot, approve, cancel."
+)
+
 def infer_audio_filename_and_mime(audio_bytes: bytes, declared_filename: str = "audio.wav") -> tuple[str, str]:
     """Detect real audio container from magic bytes so WebM/OGG streams aren't mislabelled as WAV."""
     if len(audio_bytes) >= 12:
@@ -116,12 +121,16 @@ class FastHybridSTTProvider:
             self._whisper_cache[cache_key] = cached
         return cached
 
-    async def transcribe(self, audio_bytes: bytes, filename: str = "audio.wav") -> dict[str, Any]:
+    async def transcribe(
+        self, audio_bytes: bytes, filename: str = "audio.wav", *, local_only: bool = False
+    ) -> dict[str, Any]:
         if not audio_bytes:
             raise NoSpeechDetectedError("No audio was received. Please try speaking again.")
 
         resolved_filename, content_type = infer_audio_filename_and_mime(audio_bytes, filename)
         entries = get_model_router_service().get_chain("stt")
+        if local_only:  # background listening must never leave this PC
+            entries = [e for e in entries if e.is_local]
         if not entries:
             raise ProviderResponseError("No enabled STT providers configured.")
 
@@ -258,6 +267,9 @@ class FastHybridSTTProvider:
                 raise ProviderError(f"Unsupported STT provider: {entry.provider}")
 
             except NoSpeechDetectedError as exc:
+                # The local model found only silence or noise. Cloud models invent words ("The") for that.
+                if entry.provider == "faster_whisper":
+                    raise
                 last_error = exc
                 failed_model_name = model_display
                 failure_reason = str(exc) or "no speech detected"
@@ -296,7 +308,7 @@ class FastHybridSTTProvider:
     ) -> dict[str, Any]:
         from groq import Groq
 
-        client = Groq(api_key=api_key or self.groq_api_key)
+        client = Groq(max_retries=0, api_key=api_key or self.groq_api_key)
         buffer = io.BytesIO(audio_bytes)
         buffer.name = filename
 
@@ -304,6 +316,9 @@ class FastHybridSTTProvider:
             file=buffer,
             model=model,
             response_format="verbose_json",
+            # Names and words the owner actually says. No fixed language: speech is mixed Hindi and English.
+            prompt=_STT_HINT,
+            temperature=0.0,
         )
 
         text = getattr(transcription, "text", "") or ""

@@ -212,14 +212,14 @@ export function CommandCenterArchitecture({
               </div>
               <div className="cc-controls">
                 <div className="cc-segmented" role="group" aria-label="Architecture view mode">
-                  <button
+                  <button title="Show the steps of the task as a flat flow"
                     type="button"
                     className={`cc-seg-btn ${viewMode === "2d" ? "is-active" : ""}`}
                     onClick={() => setViewMode("2d")}
                   >
                     2D Flow
                   </button>
-                  <button
+                  <button title="Show the steps of the task as stacked 3D layers"
                     type="button"
                     className={`cc-seg-btn ${viewMode === "3d" ? "is-active" : ""}`}
                     onClick={() => setViewMode("3d")}
@@ -378,7 +378,7 @@ export function CommandCenterArchitecture({
               {nodes.map((node, idx) => {
                 const tone = statusTone(node.status);
                 return (
-                  <button
+                  <button title="Show the details of this step"
                     key={`tl-${node.task_id}-${node.node}`}
                     type="button"
                     className={`cc-timeline-chip tone-${tone} ${activeStage?.node === node.node ? "is-active" : ""}`}

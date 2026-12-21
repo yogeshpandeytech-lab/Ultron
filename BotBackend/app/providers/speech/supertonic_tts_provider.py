@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import unicodedata
 from functools import lru_cache
 from threading import Lock
 from typing import Any
@@ -36,6 +37,13 @@ def _parse_model_and_voice(model_spec: str | None, default_voice: str = "M1") ->
 
 def _is_devanagari(text: str) -> bool:
     return any("\u0900" <= ch <= "\u097f" for ch in (text or ""))
+
+
+def _speakable(text: str) -> str:
+    """Without emoji and similar signs: one of them made the whole answer fail."""
+    return "".join(
+        ch for ch in text if ch == "°" or (ch != "\ufe0f" and unicodedata.category(ch) not in {"So", "Me", "Sk"})
+    ).strip()
 
 
 @lru_cache(maxsize=2)
@@ -98,7 +106,7 @@ class SupertonicTTSProvider:
         import numpy as np
         import soundfile as sf
 
-        clean = (text or "").strip()
+        clean = _speakable(text or "")
         if not clean:
             return b""
         clean = hinglish_to_devanagari(clean)

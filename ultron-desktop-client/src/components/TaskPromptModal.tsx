@@ -31,10 +31,10 @@ export function TaskPromptModal() {
         <p style={{ marginTop: 0 }}>{c.message}</p>
         <pre className="params">{JSON.stringify(c.parameters, null, 2)}</pre>
         <div className="row end gap" style={{ marginTop: 14 }}>
-          <button type="button" className="ghost" onClick={() => n.decide(false)}>
+          <button title="Do not allow this step" type="button" className="ghost" onClick={() => n.decide(false)}>
             <Icon name="x" /> Decline
           </button>
-          <button type="button" className="primary" onClick={() => n.decide(true)}>
+          <button title="Allow this step and let ULTRON carry it out" type="button" className="primary" onClick={() => n.decide(true)}>
             <Icon name="check" /> Approve &amp; Run
           </button>
         </div>
@@ -75,7 +75,7 @@ export function TaskPromptModal() {
             />
             <div className="row wrap gap">
               {c.actions.map((a) => (
-                <button
+                <button title="Continue the task with this option"
                   key={a.id}
                   type="button"
                   className={a.id === "cancel" ? "ghost danger-btn" : "primary mini"}
@@ -85,7 +85,7 @@ export function TaskPromptModal() {
                 </button>
               ))}
               {instruction.trim() && (
-                <button
+                <button title="Continue the task with the instruction you typed"
                   type="button"
                   className="ghost mini"
                   onClick={() => reply({ action: "custom", instruction })}
@@ -98,10 +98,10 @@ export function TaskPromptModal() {
         )}
         {c.params.length > 0 && c.actions.length === 0 && (
           <div className="row end gap" style={{ marginTop: 12 }}>
-            <button type="button" className="ghost danger-btn" onClick={() => void n.abortTask()}>
+            <button title="Stop this task completely" type="button" className="ghost danger-btn" onClick={() => void n.abortTask()}>
               Cancel / Dismiss
             </button>
-            <button type="button" className="primary" onClick={() => reply({})}>
+            <button title="Let the task carry on as it is" type="button" className="primary" onClick={() => reply({})}>
               Continue
             </button>
           </div>

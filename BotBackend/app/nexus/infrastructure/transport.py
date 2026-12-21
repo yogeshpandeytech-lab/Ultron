@@ -26,7 +26,7 @@ class NexusTransport(ABC):
         self,
         user_id: str,
         task_id: str | None = None,
-        timeout: float = 12.0,
+        timeout: float = 30.0,
     ) -> dict[str, Any]:
         raise NotImplementedError
 
@@ -42,7 +42,7 @@ class NexusTransport(ABC):
     async def wait_for_command_result(
         self,
         command_id: str,
-        timeout: float = 15.0,
+        timeout: float = 30.0,
     ) -> dict[str, Any]:
         raise NotImplementedError
 
@@ -82,7 +82,7 @@ class MockNexusTransport(NexusTransport):
         self,
         user_id: str,
         task_id: str | None = None,
-        timeout: float = 12.0,
+        timeout: float = 30.0,
     ) -> dict[str, Any]:
         return {
             "image_base64": "mock_b64",
@@ -94,7 +94,7 @@ class MockNexusTransport(NexusTransport):
     def resolve_screen(self, request_id: str, screen_data: dict[str, Any]) -> bool:
         return True
 
-    async def wait_for_command_result(self, command_id: str, timeout: float = 15.0) -> dict[str, Any]:
+    async def wait_for_command_result(self, command_id: str, timeout: float = 30.0) -> dict[str, Any]:
         return {"command_id": command_id, "success": True, "data": "mock_success"}
 
     def resolve_command_result(self, command_id: str, result_data: dict[str, Any]) -> bool:
@@ -147,7 +147,7 @@ class WebSocketNexusTransport(NexusTransport):
         self,
         user_id: str,
         task_id: str | None = None,
-        timeout: float = 12.0,
+        timeout: float = 30.0,
     ) -> dict[str, Any]:
         request_id = str(uuid4())
         loop = asyncio.get_running_loop()
@@ -183,7 +183,7 @@ class WebSocketNexusTransport(NexusTransport):
     async def wait_for_command_result(
         self,
         command_id: str,
-        timeout: float = 15.0,
+        timeout: float = 30.0,
     ) -> dict[str, Any]:
         loop = asyncio.get_running_loop()
         future: asyncio.Future[dict[str, Any]] = loop.create_future()

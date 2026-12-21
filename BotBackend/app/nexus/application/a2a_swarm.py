@@ -286,7 +286,7 @@ async def _default_specialist_runner(agent: A2AAgentCard, sub_goal: str) -> dict
                 {"role": "user", "content": sub_goal},
             ],
         }
-        async with httpx.AsyncClient(timeout=20.0) as client:
+        async with httpx.AsyncClient(timeout=40.0) as client:
             resp = await client.post(agent.endpoint_url, json=payload, headers=headers)
             resp.raise_for_status()
             data = resp.json()

@@ -18,6 +18,7 @@ def test_is_origin_allowed():
     assert is_origin_allowed("tauri://localhost") is True
     assert is_origin_allowed("http://localhost:1420") is True
     assert is_origin_allowed("http://127.0.0.1:1420") is True
+    assert is_origin_allowed("http://192.168.43.199:1420") is True
     assert is_origin_allowed(None) is True  # Non-browser client
     assert is_origin_allowed("http://evil.com") is False
     assert is_origin_allowed("https://attacker.org") is False
@@ -44,6 +45,10 @@ async def test_http_origin_accepted_for_tauri_and_localhost():
         r2 = await ac.get("/api/v1/health/live", headers={"Origin": "http://localhost:1420", "Host": "localhost:8000"})
         assert r2.status_code == 200
         assert r2.headers.get("access-control-allow-origin") == "http://localhost:1420"
+
+        r3 = await ac.get("/api/v1/health/live", headers={"Origin": "http://192.168.43.199:1420", "Host": "localhost:8000"})
+        assert r3.status_code == 200
+        assert r3.headers.get("access-control-allow-origin") == "http://192.168.43.199:1420"
 
 
 @pytest.mark.asyncio

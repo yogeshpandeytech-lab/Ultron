@@ -108,7 +108,7 @@ export function Knowledge() {
       <div className="card">
         <div className="row wrap">
           <input value={collection} onChange={(e) => setCollection(e.target.value)} placeholder="Collection name" />
-          <button className="primary" onClick={() => void load()} disabled={busy === "load" || !collection.trim()}>
+          <button title="Show the documents stored in this collection" className="primary" onClick={() => void load()} disabled={busy === "load" || !collection.trim()}>
             <Icon name="eye" /> {busy === "load" ? "Loading..." : "View documents"}
           </button>
         </div>
@@ -125,17 +125,17 @@ export function Knowledge() {
         {groups.map((g) => (
           <div key={g.id} className={`doc ${g.deleted ? "deleted" : ""}`}>
             <div className="row between">
-              <button className="link" onClick={() => setOpen(open === g.id ? null : g.id)}>
+              <button title="Show or hide the text pieces of this document" className="link" onClick={() => setOpen(open === g.id ? null : g.id)}>
                 {g.id} <span className="muted">({g.chunks.length} chunks{g.deleted ? ", deleted" : ""})</span>
               </button>
               <div className="row">
                 {g.deleted ? (
-                  <button className="ghost" disabled={busy === g.id} onClick={() => void act(g.id, "restore")}>Restore</button>
+                  <button title="Bring this deleted document back" className="ghost" disabled={busy === g.id} onClick={() => void act(g.id, "restore")}>Restore</button>
                 ) : (
-                  <button className="ghost" disabled={busy === g.id} onClick={() => void act(g.id, "delete")}>Delete</button>
+                  <button title="Hide this document from ULTRON. It can be restored" className="ghost" disabled={busy === g.id} onClick={() => void act(g.id, "delete")}>Delete</button>
                 )}
-                <button className="ghost" disabled={busy === g.id} onClick={() => void act(g.id, "retry")}><Icon name="refresh" size={14} /> Retry</button>
-                <button className="ghost danger-btn" disabled={busy === g.id} onClick={() => void act(g.id, "permanent")}><Icon name="trash" size={14} /></button>
+                <button title="Try to process this document again" className="ghost" disabled={busy === g.id} onClick={() => void act(g.id, "retry")}><Icon name="refresh" size={14} /> Retry</button>
+                <button title="Delete this document for good" className="ghost danger-btn" disabled={busy === g.id} onClick={() => void act(g.id, "permanent")}><Icon name="trash" size={14} /></button>
               </div>
             </div>
             {open === g.id &&
@@ -143,7 +143,7 @@ export function Knowledge() {
                 <div key={c.chunk_id} className="chunk">
                   <div className="row between small muted">
                     <span>#{c.chunk_serial_no} · pages {c.page_start}-{c.page_end} · {c.word_count} words</span>
-                    <button className="link" onClick={() => setEditing({ id: c.chunk_id ?? "", text: c.text ?? "" })}>Edit</button>
+                    <button title="Change the text of this piece" className="link" onClick={() => setEditing({ id: c.chunk_id ?? "", text: c.text ?? "" })}>Edit</button>
                   </div>
                   <p>{c.text}</p>
                 </div>
@@ -158,8 +158,8 @@ export function Knowledge() {
             <h3>Edit chunk</h3>
             <textarea rows={10} value={editing.text} onChange={(e) => setEditing({ ...editing, text: e.target.value })} />
             <div className="row">
-              <button className="primary" onClick={() => void save()} disabled={busy === "edit" || !editing.text.trim()}>Save</button>
-              <button className="ghost" onClick={() => setEditing(null)}>Cancel</button>
+              <button title="Save the changed text" className="primary" onClick={() => void save()} disabled={busy === "edit" || !editing.text.trim()}>Save</button>
+              <button title="Close without saving" className="ghost" onClick={() => setEditing(null)}>Cancel</button>
             </div>
           </div>
         </div>

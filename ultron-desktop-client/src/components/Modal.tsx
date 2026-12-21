@@ -50,7 +50,7 @@ export function Modal({
               </p>
             )}
           </div>
-          <button type="button" className="ghost icon-btn" onClick={onClose} aria-label="Close modal">
+          <button title="Close this window" type="button" className="ghost icon-btn" onClick={onClose} aria-label="Close modal">
             <Icon name="x" />
           </button>
         </div>

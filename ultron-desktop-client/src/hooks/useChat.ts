@@ -13,6 +13,7 @@ import { CONFIG } from "../config";
 import { getFreshAccessToken } from "../api/client";
 import { fetchHistory } from "../api/chat";
 import { session } from "../lib/session";
+import { createUUID } from "../lib/id.ts";
 import { cleanDisplayText } from "../lib/text";
 import {
   type ChatMessage,
@@ -110,7 +111,7 @@ function saveStoredSessions(list: ChatSessionRecord[]): void {
 function createEmptySessionRecord(id?: string): ChatSessionRecord {
   const nowIso = new Date().toISOString();
   return {
-    id: id || crypto.randomUUID(),
+    id: id || createUUID(),
     title: "New chat",
     customTitle: false,
     createdAt: nowIso,
@@ -203,7 +204,7 @@ function useChatController(): ChatContextValue {
 
   const pushToSession = useCallback(
     (targetSessionId: string, m: Omit<ChatMessage, "id" | "at">): string => {
-      const id = crypto.randomUUID();
+      const id = createUUID();
       const entry: ChatMessage = { ...m, id, at: new Date() };
       if (targetSessionId === activeSessionIdRef.current) {
         setMessages((prev) => {

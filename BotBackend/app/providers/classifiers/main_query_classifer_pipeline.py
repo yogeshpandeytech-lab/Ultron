@@ -142,14 +142,24 @@ class MainQueryClassifierPipeline:
             response = await self.llm_orchestrator.chat(messages=message)
             clean_response = response.text.replace("```json", "").replace("```", "").strip()
             response_json = json.loads(clean_response)
+            # Some models wrap the answer as a tool call: {"name": ..., "arguments": {...}}.
+            if "category_detected" not in response_json and isinstance(response_json.get("arguments"), dict):
+                response_json = response_json["arguments"]
             intent_result = ClassificationResult(
-                category=response_json.get("category_detected", "cantClassified"),
+                category=response_json.get("category_detected") or "cantClassified",
                 score=1.0,
                 message=response_json.get("message", ""),
             )
         except Exception as e:
             self.logger.error(f"Error occurred while classifying intent: {e}")
             intent_result = ClassificationResult(category="cantClassified", score=0.0, message="Intent classification failed.")
+
+        if intent_result.category == "cantClassified":
+            from app.nexus.application.fast_router import is_pc_order
+
+            if is_pc_order(query):
+                self.logger.info("Intent model gave no category; the wording is an order to the PC.")
+                intent_result.category = "Desktop_Task"
 
         # 4. Routing based on Intent Category
         return {

@@ -43,7 +43,7 @@ CRITICAL INTENT CLASSIFICATION RULES:
    - Interactive Visual Navigation: If the user wants to perform multi-step actions inside an app/site (e.g., "open youtube search for a gulaabi song or select seconf video also play it", "open notepad and write my notes", "search on youtube and click video"):
      Set execution_mode: "hybrid", action: "browser.open_url" (with the website URL, e.g. "https://www.youtube.com") or "app.open", and provide a detailed, sequential "gui_goal" describing the clicks, typing, and video playback needed.
    - SMART MEDIA & TAB REPLACEMENT RULE (CRITICAL):
-     Whenever the operator asks to CHANGE a currently playing song/video (e.g., "ye gaana change karke X chala do"), NEVER open a duplicate media tab while the old track is still playing (two songs will mix!). Always focus the existing media browser window first, pause/stop or reuse the active media tab (Ctrl+L or YouTube search bar in the same tab), and play the new track in place.
+     Whenever the operator asks to CHANGE a currently playing song/video (e.g., "ye gaana change karke X chala do"), NEVER open a duplicate media tab while the old track is still playing (two songs will mix!). Always focus the existing media browser window first, pause/stop or reuse the active media tab (Ctrl+L or YouTube search bar in the same tab), and play the new track in place. For YouTube this is ONE action: "browser.open_url" with {"url": "https://www.youtube.com/results?search_query=<song>", "play": true}, gui_goal: null. It reuses the open YouTube tab and starts the first video.
 
 3. Email & Contacts (`email.send`, `contacts.send_greeting`, `contacts.lookup`):
    - Explicit email address: action `"email.send"`, `"cli"`, `{"to", "subject", "body"}`.

@@ -400,7 +400,7 @@ export function Remote() {
       {/* Connection & View Action Bar */}
       <div className="remote-actions-bar">
         {state.linkStatus !== "connected" ? (
-          <button
+          <button title="Connect to the selected PC so you can control it"
             className="remote-btn-primary"
             onClick={connectController}
             disabled={state.linkStatus === "connecting" || !selectedTargetId}
@@ -409,7 +409,7 @@ export function Remote() {
             {state.linkStatus === "connecting" ? "Connecting..." : "Connect Controller"}
           </button>
         ) : (
-          <button className="remote-btn-secondary" onClick={disconnectController}>
+          <button title="End the connection to the other PC" className="remote-btn-secondary" onClick={disconnectController}>
             <Icon name="x" size={18} />
             Disconnect
           </button>
@@ -418,7 +418,7 @@ export function Remote() {
         {state.linkStatus === "connected" && (
           <>
             {state.viewStatus !== "viewing" && state.viewStatus !== "blocked" && state.viewStatus !== "resumed" ? (
-              <button
+              <button title="Show the screen of the other PC here"
                 className="remote-btn-primary"
                 onClick={handleStartView}
                 disabled={!selectedTargetId || state.viewStatus === "waiting"}
@@ -427,7 +427,7 @@ export function Remote() {
                 {state.viewStatus === "waiting" ? "Waiting for Stream..." : "Start View"}
               </button>
             ) : (
-              <button className="remote-btn-danger" onClick={handleStopView}>
+              <button title="Stop showing the screen of the other PC" className="remote-btn-danger" onClick={handleStopView}>
                 <Icon name="stop" size={18} />
                 Stop View
               </button>
@@ -535,7 +535,7 @@ export function Remote() {
             disabled={state.linkStatus !== "connected"}
           />
           <div className="remote-task-btn-group">
-            <button
+            <button title="Give this task to ULTRON on the other PC"
               type="submit"
               className="remote-btn-primary"
               disabled={state.linkStatus !== "connected" || !taskQuery.trim()}
@@ -543,7 +543,7 @@ export function Remote() {
               <Icon name="send" size={18} />
               Send Task
             </button>
-            <button
+            <button title="Stop the task on the other PC"
               type="button"
               className="remote-btn-secondary"
               onClick={handleCancelTask}
@@ -581,7 +581,7 @@ export function Remote() {
           </h3>
           <div className="row" style={{ gap: "8px" }}>
             {browserAlertPerm === "default" && typeof Notification !== "undefined" && (
-              <button
+              <button title="Let this app show notifications on this device"
                 type="button"
                 className="remote-btn-secondary"
                 onClick={() => void Notification.requestPermission().then((p) => setBrowserAlertPerm(p))}
@@ -590,7 +590,7 @@ export function Remote() {
               </button>
             )}
             {notifications.length > 0 && (
-              <button type="button" className="remote-btn-secondary" onClick={() => setNotifications([])}>
+              <button title="Clear this list of notifications" type="button" className="remote-btn-secondary" onClick={() => setNotifications([])}>
                 Clear
               </button>
             )}
@@ -633,7 +633,7 @@ export function Remote() {
                 </div>
                 <div className="row" style={{ gap: "6px", flexShrink: 0 }}>
                   {n.draft_reply && (
-                    <button
+                    <button title="Put a ready-made reply task for this message in the box"
                       type="button"
                       className="remote-btn-primary"
                       onClick={() =>

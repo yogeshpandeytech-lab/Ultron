@@ -16,7 +16,7 @@ from app.core.sanitizer import mask_secrets
 from app.services.google_sync_service import GoogleSyncStore
 
 
-async def _run_cli(binary: str, args: list[str], timeout_s: float = 20.0) -> tuple[int, str, str]:
+async def _run_cli(binary: str, args: list[str], timeout_s: float = 40.0) -> tuple[int, str, str]:
     exe = shutil.which(binary)
     if not exe:
         return 127, "", f"{binary} CLI is not installed or not on PATH."

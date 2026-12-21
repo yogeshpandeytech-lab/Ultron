@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
-from threading import Lock
+import os
+from threading import Event, Lock
+from typing import Any
 
 from app.config import settings
 from app.core.exceptions import (
@@ -13,6 +15,75 @@ from app.core.exceptions import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+# Words of everyday commands, so the small model spells them right. No song names: it would invent them.
+_HINDI_HINT = "यूट्यूब, गाना चलाओ, गाना रोको, नोटपैड में लिखो, खोलो, बंद करो, सर्च करो"
+
+
+# Used while the chosen model is not fully on this PC.
+_SMALLER_MODELS = ("small", "base")
+
+# One Whisper model in memory for the whole process, and one recording at a time: more would only fill the RAM
+# and make every recording slower.
+_loaded: tuple[tuple[str, str, str], Any] | None = None
+_load_lock = Lock()
+_turn_lock = Lock()
+
+
+class _Abandoned(ProviderError):
+    """Nobody waits for this recording any more."""
+
+
+def _path_on_disk(model_size: str) -> str | None:
+    """Folder of a completely downloaded model. Never goes online."""
+    if os.path.isdir(model_size):
+        return model_size
+    try:
+        from faster_whisper.utils import download_model
+
+        path = download_model(model_size, local_files_only=True)
+    except Exception:
+        return None
+    return path if os.path.isfile(os.path.join(path, "model.bin")) else None
+
+
+def _shared_model(whisper_class: Any, model_size: str, device: str, compute_type: str) -> Any:
+    """The chosen model, or a smaller one that is on this PC.
+
+    A voice turn must not start a download of gigabytes: it made every command wait for minutes and then fail.
+    """
+    global _loaded
+    with _load_lock:
+        name, path = model_size, _path_on_disk(model_size)
+        if path is None:
+            name, path = next(
+                ((size, found) for size in _SMALLER_MODELS if (found := _path_on_disk(size))), (model_size, None)
+            )
+        key = (name, device, compute_type)
+        if _loaded is not None and _loaded[0] == key:
+            return _loaded[1]
+        if name != model_size:
+            logger.warning("Voice model '%s' is not downloaded on this PC; using '%s'", model_size, name)
+        _loaded = None  # free the old model before the new one takes its place
+        try:
+            # Only a PC without any voice model downloads one here.
+            model = whisper_class(path or model_size, device=device, compute_type=compute_type)
+        except Exception as exc:
+            logger.exception("Could not load local Whisper model", extra={"model": name, "device": device})
+            raise ProviderError("The local voice transcription model could not be loaded.") from exc
+        _loaded = (key, model)
+        return model
+
+
+def _join(segments: Any, stop: Event) -> str:
+    """The text. Segments are decoded while they are read, so an abandoned recording stops here."""
+    words = []
+    for segment in segments:
+        if stop.is_set():
+            raise _Abandoned("The recording is no longer needed.")
+        words.append(segment.text.strip())
+    return " ".join(words).strip()
 
 
 class LocalWhisperSTTProvider:
@@ -35,7 +106,24 @@ class LocalWhisperSTTProvider:
         if not audio_bytes:
             raise NoSpeechDetectedError("No audio was received. Please try speaking again.")
 
-        return await asyncio.to_thread(self._transcribe_sync, audio_bytes)
+        stop = Event()
+        try:
+            return await asyncio.to_thread(self._transcribe_in_turn, audio_bytes, stop)
+        except asyncio.CancelledError:
+            # A timeout leaves the thread running; without this, late recordings piled up and filled the CPU.
+            stop.set()
+            raise
+
+    def _transcribe_in_turn(self, audio_bytes: bytes, stop: Event) -> dict[str, str]:
+        while not _turn_lock.acquire(timeout=0.2):
+            if stop.is_set():
+                raise _Abandoned("The recording is no longer needed.")
+        try:
+            if stop.is_set():
+                raise _Abandoned("The recording is no longer needed.")
+            return self._transcribe_sync(audio_bytes, stop)
+        finally:
+            _turn_lock.release()
 
     def _load_model(self):
         if self._model is None:
@@ -66,23 +154,11 @@ class LocalWhisperSTTProvider:
                             "Local voice transcription is not installed on the backend."
                         ) from exc
 
-                    try:
-                        self._model = WhisperModel(
-                            self.model_size,
-                            device=self.device,
-                            compute_type=self.compute_type,
-                        )
-                    except Exception as exc:
-                        logger.exception(
-                            "Could not load local Whisper model",
-                            extra={"model": self.model_size, "device": self.device},
-                        )
-                        raise ProviderError(
-                            "The local voice transcription model could not be loaded."
-                        ) from exc
+                    return _shared_model(WhisperModel, self.model_size, self.device, self.compute_type)
         return self._model
 
-    def _transcribe_sync(self, audio_bytes: bytes) -> dict[str, str]:
+    def _transcribe_sync(self, audio_bytes: bytes, stop: Event | None = None) -> dict[str, str]:
+        stop = stop or Event()
         if not audio_bytes:
             raise NoSpeechDetectedError("No audio was received. Please try speaking again.")
 
@@ -94,21 +170,27 @@ class LocalWhisperSTTProvider:
 
         try:
             model = self._load_model()
-            decode_prompt = (
-                "ULTRON voice assistant command in English, Hindi, or Hinglish. "
-                "Chrome, Outlook, YouTube, Gmail, settings, screenshot, notepad."
-            )
             try:
-                segments, info = model.transcribe(
-                    io.BytesIO(audio_bytes),
-                    task="transcribe",
-                    beam_size=3,
-                    vad_filter=True,
-                    vad_parameters={"min_silence_duration_ms": 350},
-                    condition_on_previous_text=False,
-                    initial_prompt=decode_prompt,
-                )
-                transcript = " ".join(segment.text.strip() for segment in segments).strip()
+                options: dict[str, Any] = {
+                    "task": "transcribe",
+                    "beam_size": 3,
+                    "vad_filter": True,
+                    "vad_parameters": {"min_silence_duration_ms": 350},
+                    "condition_on_previous_text": False,
+                    "no_repeat_ngram_size": 3,  # without this an unclear word can repeat for the whole clip
+                    "temperature": 0.0,  # no re-decoding at higher temperatures: on a CPU it takes a minute
+                }
+                # The language is known before any text is made (the segments are decoded only when read).
+                segments, info = model.transcribe(io.BytesIO(audio_bytes), **options)
+                sure = float(getattr(info, "language_probability", 1.0) or 0.0)
+                if getattr(info, "duration_after_vad", None) != 0 and not (info.language == "en" and sure >= 0.6):
+                    # The owner speaks Hindi or English. Short Hindi was heard as Japanese or Urdu ("gaana roko").
+                    segments, info = model.transcribe(
+                        io.BytesIO(audio_bytes), **options, language="hi", initial_prompt=_HINDI_HINT
+                    )
+                transcript = _join(segments, stop)
+            except _Abandoned:
+                raise
             except Exception as vad_exc:
                 logger.debug("VAD-filtered whisper decode fell back cleanly: %s", type(vad_exc).__name__)
                 segments, info = model.transcribe(
@@ -117,15 +199,18 @@ class LocalWhisperSTTProvider:
                     beam_size=3,
                     vad_filter=False,
                     condition_on_previous_text=False,
-                    initial_prompt=decode_prompt,
+                    no_repeat_ngram_size=3,  # without this an unclear word can repeat for the whole clip
+                    temperature=0.0,  # no re-decoding at higher temperatures: on a CPU it takes a minute
                 )
-                transcript = " ".join(segment.text.strip() for segment in segments).strip()
+                transcript = _join(segments, stop)
             detected_language = getattr(info, "language", None) or "en"
             lang_prob = float(getattr(info, "language_probability", 1.0) or 0.0)
 
             # Retry with English/Hindi priors when short Hinglish/English turns
             # mis-detect as low-probability unrelated languages (e.g. 'nn') or yield empty text.
-            if not transcript or (lang_prob < 0.55 and detected_language not in {"en", "hi"}):
+            # If the voice filter kept nothing, there is no speech: forcing a language would only invent words.
+            silent = getattr(info, "duration_after_vad", None) == 0
+            if not silent and (not transcript or (lang_prob < 0.55 and detected_language not in {"en", "hi"})):
                 for fallback_lang in ("en", "hi"):
                     retry_segments, retry_info = model.transcribe(
                         io.BytesIO(audio_bytes),
@@ -134,10 +219,11 @@ class LocalWhisperSTTProvider:
                         beam_size=3,
                         vad_filter=False,
                         condition_on_previous_text=False,
+                        no_repeat_ngram_size=3,  # without this an unclear word can repeat for the whole clip
+                        temperature=0.0,  # no re-decoding at higher temperatures: on a CPU it takes a minute
                         no_speech_threshold=0.75,
-                        initial_prompt=decode_prompt,
                     )
-                    retry_text = " ".join(segment.text.strip() for segment in retry_segments).strip()
+                    retry_text = _join(retry_segments, stop)
                     if retry_text:
                         transcript = retry_text
                         info = retry_info
@@ -160,6 +246,11 @@ class LocalWhisperSTTProvider:
             raise ProviderResponseError(
                 "The recorded audio could not be transcribed. Please try again."
             ) from exc
+
+        # Voice was heard but no words means this model failed, not that nothing was said:
+        # report it as a failure so the next provider gets the audio.
+        if not transcript and float(getattr(info, "duration_after_vad", 0) or 0) >= 0.7:
+            raise ProviderResponseError("The local model could not make out the words.")
 
         if not transcript:
             raise NoSpeechDetectedError("No speech was detected. Please try speaking again.")

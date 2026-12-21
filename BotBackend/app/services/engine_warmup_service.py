@@ -221,6 +221,11 @@ class EngineWarmupService:
                     compute_type=getattr(settings, "VOICE_STT_COMPUTE_TYPE", "int8"),
                 )
                 await asyncio.to_thread(lw._load_model)
+                from app.providers.speech import local_whisper_provider
+
+                loaded = (local_whisper_provider._loaded or ((lw.model_size,),))[0][0]
+                if loaded != lw.model_size:
+                    return "ready", f"Whisper '{lw.model_size}' is not downloaded; using '{loaded}'"
                 return "ready", f"Whisper '{lw.model_size}' loaded in RAM"
             if entry.provider == "qwen3_asr":
                 from app.providers.speech.qwen_asr_provider import Qwen3ASRProvider
@@ -305,6 +310,10 @@ class EngineWarmupService:
                         names = [str(m.get("name") or "") for m in (resp.json().get("models") or [])]
                         if entry.model not in names and f"{entry.model}:latest" not in names:
                             return "skipped", f"Model '{entry.model}' not pulled in Ollama"
+                    if stage.get("_pipe") == "chat" and "-vl" in entry.model.lower():
+                        # A picture model is too big to keep warm on a CPU-only PC: its abandoned warm-up kept
+                        # half the CPU and 8.5 GB of memory busy. It loads when a task needs it.
+                        return "ready", f"Ollama '{entry.model}' loads when needed"
                     if stage.get("_pipe") == "chat":
                         from app.providers.llm.ollama import OllamaLLM
                         from app.prompts.nexus_control import NEXUS_CONTROL_SYSTEM_PROMPT

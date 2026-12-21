@@ -48,7 +48,7 @@ export function VaultUnlockModal({
           <h3>
             <Icon name="lock" /> Unlock Memory Vault
           </h3>
-          <button className="ghost icon-btn" onClick={onClose}>
+          <button title="Close without unlocking" className="ghost icon-btn" onClick={onClose}>
             <Icon name="x" />
           </button>
         </div>
@@ -67,10 +67,10 @@ export function VaultUnlockModal({
             required
           />
           <div className="row end gap">
-            <button type="button" className="ghost" onClick={onClose} disabled={loading}>
+            <button title="Close without unlocking" type="button" className="ghost" onClick={onClose} disabled={loading}>
               Cancel
             </button>
-            <button type="submit" className="primary" disabled={loading || !passphrase}>
+            <button title="Unlock the vault with the PIN or password you entered" type="submit" className="primary" disabled={loading || !passphrase}>
               {loading ? "Unlocking..." : "Unlock Vault"}
             </button>
           </div>

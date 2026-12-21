@@ -78,7 +78,7 @@ export function Login() {
           Remember password
         </label>
         {error && <div className="alert">{error}</div>}
-        <button className="primary" disabled={busy}>
+        <button title="Sign in to ULTRON" className="primary" disabled={busy}>
           {busy ? "Signing in..." : "Sign in"}
         </button>
         <Link to="/forgot-password" className="small">

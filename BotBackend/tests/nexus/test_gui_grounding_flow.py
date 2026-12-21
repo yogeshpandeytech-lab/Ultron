@@ -58,6 +58,8 @@ async def test_target_id_click_uses_exact_element_centre_and_prompt_gets_element
         # the vision point is deliberately 40px off; target_id must win
         {"thought": "click save", "action_type": "left_click", "target_label": "x", "target_id": 2,
          "x_norm": 760, "y_norm": 900},
+        # the screen did not change after the click, so the first "done" is checked once more
+        {"thought": "done", "goal_achieved": True, "action_type": "done"},
         {"thought": "done", "goal_achieved": True, "action_type": "done"},
     ]
 
@@ -78,6 +80,7 @@ async def test_target_id_click_uses_exact_element_centre_and_prompt_gets_element
     result = await orch._execute_closed_loop_gui_agent(plan)
 
     assert result["type"] == "nexus.task.completed"
+    assert len(seen) == 3 and not decisions  # click, unproven "done", confirmed "done"
     # elements and foreground window reached the vision call
     assert 'Button "Save"' in seen[0]["ui_elements_text"]
     assert seen[0]["foreground_window"] == "Untitled - Notepad"

@@ -27,15 +27,15 @@ class GroqQueryProvider:
     def __init__(
         self,
         model_chain: list[str] | None = None,
-        timeout: float = 15.0,
+        timeout: float = 30.0,
         api_key_env: str | None = None,
     ):
         self._explicit_model_chain = model_chain
-        self._timeout = float(timeout or 15.0)
+        self._timeout = float(timeout or 30.0)
         self._api_key_env = api_key_env
         self._custom_client = False
         self._cached_api_key = self._resolve_api_key()
-        self._client = AsyncGroq(api_key=self._cached_api_key or "", timeout=self._timeout)
+        self._client = AsyncGroq(max_retries=0, api_key=self._cached_api_key or "", timeout=self._timeout)
 
     def _resolve_api_key(self) -> str:
         return resolve_env_secret(self._api_key_env, "GROQ_API_KEY")
@@ -56,7 +56,7 @@ class GroqQueryProvider:
             latest_key = self._resolve_api_key()
             if latest_key != self._cached_api_key:
                 self._cached_api_key = latest_key
-                self._client = AsyncGroq(api_key=latest_key or "", timeout=self._timeout)
+                self._client = AsyncGroq(max_retries=0, api_key=latest_key or "", timeout=self._timeout)
         return self._client
 
     @client.setter
@@ -65,9 +65,14 @@ class GroqQueryProvider:
         self._client = value
 
     async def generate(self, system_prompt: str, user_prompt: str) -> LLMReply:
+        from app.providers.llm.orchestrator import _cooling_down
+
         last_error: Exception | None = None
 
         for model_name in self.model_chain:
+            if not self._custom_client and _cooling_down(f"groq/{model_name}"):
+                last_error = ProviderError(f"{model_name} has used up its quota for now")
+                continue
             try:
                 return await self._call_with_transient_retry(model_name, system_prompt, user_prompt)
             except ProviderError as e:
@@ -84,6 +89,12 @@ class GroqQueryProvider:
             return await self._call_model(model_name, system_prompt, user_prompt)
 
         except ProviderError as e:
+            from app.providers.llm.orchestrator import _cooling_down, _note_quota_error
+
+            if not self._custom_client:
+                _note_quota_error(f"groq/{model_name}", e)
+                if _cooling_down(f"groq/{model_name}"):
+                    raise  # asking again at once cannot help
             if str(e).startswith("transient:"):
                 wait_sec = float(getattr(settings, "TRANSIENT_RETRY_WAIT_SECONDS", TRANSIENT_RETRY_WAIT_SECONDS))
                 logger.info(f"Transient error on {model_name}, retrying after {wait_sec}s")

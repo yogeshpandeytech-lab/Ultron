@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote_plus
 
+from app.services.laptop_watch import match_watch
+
 
 @dataclass(frozen=True)
 class FastIntentMatch:
@@ -153,10 +155,174 @@ _HINGLISH_REWRITES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (rf"^(?:page\s+)?(?:ko\s+)?(?:thoda\s+)?(?:u+par)\s+(?:scroll\s+)?{_HI_DO}", "scroll up"),
         (rf"^screenshot\s+(?:le(?:lo)?|lo|{_HI_DO})", "take a screenshot"),
         (r"^battery\s+(?:kitni|kitna)(?:\s+(?:hai|h|bachi|bacha))*", "battery status"),
-        (rf"^(?P<app>[a-zA-Z0-9._+\-]+(?:\s+[a-zA-Z0-9._+\-]+)?)\s+(?:ko\s+)?(?:khol(?:o|na|iye)?|open\s+{_HI_DO}|chalu\s+{_HI_DO})", r"open \g<app>"),
+        (rf"^(?P<app>[a-zA-Z0-9._+\-]+(?:\s+[a-zA-Z0-9._+\-]+)?)\s*,?\s+(?:ko\s+)?(?:khol(?:o|na|iye)?|open\s+{_HI_DO}|chalu\s+{_HI_DO})", r"open \g<app>"),
+        # "Notepad, open." - the name first, as speech often arrives.
+        (r"^(?!(?:is|are|it|the|what|which|why|how|kya)\b)(?P<app>[a-zA-Z0-9+\-]+(?:\s+[a-zA-Z0-9+\-]+)?)\s*,\s*(?:open|khol(?:o|na)?)", r"open \g<app>"),
         (rf"^(?P<app>[a-zA-Z0-9._+\-]+(?:\s+[a-zA-Z0-9._+\-]+)?)\s+(?:ko\s+)?(?:band|close)\s+{_HI_DO}", r"close \g<app>"),
     )
 )
+
+
+# "YouTube pe chamma chamma gaana chalao", as speech-to-text writes it in either script.
+_HINGLISH_REWRITES = (
+    *_HINGLISH_REWRITES,
+    (
+        re.compile(
+            r"^(?:youtube|you tube|यूट्यूब|यूटूब|युटुब)\s+(?:pe|par|per|पे|पर)\s+(?:r\s+)?(?P<q>.{2,70}?)\s+"
+            r"(?:(?:gaana|gana|song|video|गाना|सॉन्ग|वीडियो)\s+)?"
+            r"(?:play\s+(?:karo|kar do|karu)|chala(?:o|ye|iye|yen|na| do| dena| dijiye)|chalu karo|laga(?:o|ye|iye|na| do| dena)|baja(?:o|ye|iye|na| do| dena)|"
+            r"(?:प्ले|चालू)\s+(?:करो|कर दो|करू|करूँ)|चलाओ|चला दो|लगाओ|बजाओ|बजा दो)[.!?।]*$",
+            re.IGNORECASE,
+        ),
+        r"play \g<q> on youtube",
+    ),
+)
+
+
+# Something to do on the screen, not to chat about: "is channel ko subscribe karo", "click the blue button".
+_SCREEN_ACTION_RE = re.compile(
+    r"^(?:please\s+)?(?:subscribe|unsubscribe|like|follow|unfollow|click|press|tap)\b"
+    r"|\b(?:subscribe|unsubscribe|like|follow|unfollow|click|press|tap)\s+(?:kar\b|karo|kardo|kar do|karna)"
+    r"|(?:सब्सक्राइब|लाइक|फॉलो|क्लिक)\s*(?:करो|कर दो|करें)",
+    re.IGNORECASE,
+)
+
+# Lines speech-to-text invents from silence or a video playing nearby; nobody said them as a command.
+_STT_INVENTED_RE = re.compile(
+    r"^\W*(?:(?:please\s+)?(?:like\s+and\s+)?subscribe\s+to\s+(?:our|my|the)(?:\s+youtube)?\s+channel(?:\s+for\s+more\s+videos?(?:\s+like\s+this)?)?"
+    r"|(?:thanks|thank you)(?:\s+so\s+much)?\s+for\s+watching(?:\s+(?:this|the)\s+video)?"
+    r"|don'?t\s+forget\s+to\s+(?:like\s+and\s+)?subscribe)\W*$",
+    re.IGNORECASE,
+)
+
+
+# Subscribe only, nothing else in the sentence; the channel is the one on screen unless a name was said.
+_YT_SUBSCRIBE_RES = (
+    re.compile(
+        r"^(?:please\s+)?subscribe(?:\s+to)?(?:\s+(?:this|the|my\s+open))?(?:\s+(?P<name>(?!and\b|then\b|kar|कर).{2,40}?))??(?:\s+(?:youtube\s+)?channel)?[.!]*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:(?:is|iss|ye|yeh|this|मेरे|इस)\s+)?(?:(?P<name>(?!youtube\b|you tube\b|channel\b|यूट्यूब|चैनल).{2,40}?)\s+)??"
+        r"(?:(?:youtube|you tube|यूट्यूब)\s+)?(?:ke\s+|wale\s+)?(?:(?:channel|चैनल)\s+)?(?:ko\s+|को\s+)?"
+        r"(?:subscribe|सब्सक्राइब)\s+(?:karo|kar\s*do|kardo|kar\s+dena|kijiye|करो|कर\s+दो)[.!।]*$",
+        re.IGNORECASE,
+    ),
+)
+
+
+def match_subscribe(text: str) -> dict[str, str] | None:
+    clean = " ".join((text or "").split())
+    if re.search(r"\b(?:and|then|aur|phir|fir|not|mat|unsubscribe|kaise|kaisa|kya|kyu|kyun|kyon|kab|how|why|what)\b|और|मत|कैसे|क्या|\?", clean, re.IGNORECASE):
+        return None
+    for pattern in _YT_SUBSCRIBE_RES:
+        hit = pattern.match(clean)
+        if hit:
+            name = (hit.group("name") or "").strip()
+            return {"channel": name} if name.lower() not in {"", "is", "this", "to", "it", "isko", "ise"} else {}
+    return None
+
+
+# "Notepad kholo aur usme X likho": X is given word for word. A poem, a letter or a second job needs the planner.
+_NOTE_RES = (
+    re.compile(
+        r"^(?:notepad|नोटपैड)\s+(?:(?:kholo|khol\s*do|open\s+karo|खोलो|खोल\s+दो)\s+(?:aur|or|और|phir|fir)?\s*)?"
+        r"(?:(?:usme|usmein|us\s+mein|isme|mein|me|main|par|pe|उसमें|में|पर)\s+)?(?:ye\s+|yeh\s+|यह\s+)?(?P<text>.+?)\s+"
+        r"(?:likho|likh\s*do|type\s+karo|type\s+kar\s*do|लिखो|लिख\s+दो)[.!।]*$", re.IGNORECASE),
+    re.compile(r"^(?:please\s+)?open\s+notepad\s+(?:and|then|and\s+then)\s+(?:write|type)\s+(?:in\s+it\s+)?(?P<text>.+?)$", re.IGNORECASE),
+    re.compile(r"^(?:please\s+)?(?:write|type)\s+(?P<text>.+?)\s+in\s+(?:a\s+)?notepad[.!]*$", re.IGNORECASE),
+)
+_NOTE_NOT_LITERAL = re.compile(
+    r"\b(?:poem|poetry|kavita|shayari|story|kahani|essay|nibandh|letter|email|mail|application|summary|report|list|code|script|joke|"
+    r"about|par\s+ek|ke\s+baare|details?|system|save|send|bhej\w*|karo|kardo|kholo|likh\w*|close|open|mat|not|then|phir)\b"
+    r"|कविता|कहानी|निबंध|पत्र|बारे|भेज|करो|खोलो|मत|लिख", re.IGNORECASE)
+
+
+def match_note(text: str) -> str | None:
+    clean = " ".join((text or "").split())
+    for pattern in _NOTE_RES:
+        hit = pattern.match(clean)
+        if hit:
+            note = hit.group("text").strip().strip("\"'“”").strip()
+            return note if note and not _NOTE_NOT_LITERAL.search(note) else None
+    return None
+
+
+_MEDIA_THING = r"(?:gaana|gana|gaane|song|music|video|media|playback|गाना|गाने|म्यूजिक|वीडियो)"
+_MEDIA_RES = {
+    "pause": re.compile(
+        rf"^(?:please\s+)?(?:(?:pause|stop)\s+(?:the\s+|this\s+)?{_MEDIA_THING}|{_MEDIA_THING}\s+(?:ko\s+|को\s+)?"
+        r"(?:(?:pause|stop|band|bandh|बंद)\s+(?:karo|kar\s*do|kardo|करो|कर\s+दो)|roko|rok\s*do|रोको|रोक\s+दो))[.!।]*$", re.IGNORECASE),
+    "play": re.compile(
+        rf"^(?:please\s+)?(?:resume\s+(?:the\s+|this\s+)?{_MEDIA_THING}|{_MEDIA_THING}\s+(?:ko\s+|को\s+)?"
+        r"(?:(?:wapas|vapas|phir\s+se|fir\s+se|dobara|वापस|फिर\s+से)\s+(?:chalao|chala\s*do|चलाओ|चला\s+दो)|resume\s+(?:karo|kar\s*do)))[.!।]*$",
+        re.IGNORECASE),
+    "next": re.compile(
+        rf"^(?:(?:play\s+)?(?:the\s+)?next\s+{_MEDIA_THING}|(?:agla|अगला)\s+{_MEDIA_THING}(?:\s+(?:chalao|lagao|चलाओ|लगाओ))?)[.!।]*$",
+        re.IGNORECASE),
+}
+
+
+def match_media(text: str) -> str | None:
+    """"gaana roko" -> "pause": what is already playing, through Windows' media controls."""
+    clean = " ".join((text or "").split())
+    return next((action for action, pattern in _MEDIA_RES.items() if pattern.match(clean)), None)
+
+
+# "Shorts par click karo", "click Shorts in YouTube": the name is already there, no model has to work it out.
+_CLICK_RES = (
+    re.compile(
+        r"^(?:(?P<where>.{2,40}?)\s+(?:mein|me|main|ke|ki|ka|में|के|की)\s+)?(?P<name>.{2,40}?)\s+"
+        r"(?:(?:wale\s+)?(?:button|tab|link|option|icon|बटन|टैब|लिंक)\s+)?(?:par|pe|per|ko|पर|को)\s+"
+        r"(?:click|press|tap|क्लिक)\s+(?:karo|kar\s*do|kardo|kijiye|करो|कर\s+दो)[.!।]*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:please\s+)?(?:click|press|tap)(?:\s+on)?(?:\s+the)?\s+(?P<name>.{2,40}?)(?:\s+(?:button|tab|link|option|icon))?"
+        r"(?:\s+(?:in|on|of)\s+(?P<where>.{2,50}?))?[.!]*$",
+        re.IGNORECASE,
+    ),
+)
+_WHERE_FILLER = re.compile(
+    r"\b(?:is|iss|this|the|my|open|wale|page|channel|window|app|website|site|screen|sidebar|menu)\b|इस|पेज|चैनल", re.IGNORECASE
+)
+
+
+def match_click(text: str) -> dict[str, str] | None:
+    """{"name": ..., "where": ...} for a single named click; None when it needs thinking."""
+    clean = " ".join((text or "").split())
+    if re.search(r"\b(?:and|then|aur|phir|fir|not|mat|first|second|last|pehle|doosre|blue|red|green)\b|और|फिर|मत|\d|\?", clean, re.I):
+        return None
+    for pattern in _CLICK_RES:
+        hit = pattern.match(clean)
+        if hit:
+            name = hit.group("name").strip(" '\"")
+            where = " ".join(_WHERE_FILLER.sub(" ", hit.group("where") or "").split())
+            if re.fullmatch(r"(?:is|iss|this|that|it|us|isi|yahan|here|button|link|tab)", name, re.I):
+                return None
+            return {"name": name, "where": where}
+    return None
+
+
+# An order to operate the PC, used only when the intent model gave no usable answer.
+_PC_ORDER_RE = re.compile(
+    r"^(?:please\s+)?(?:open|launch|start|close|play|pause|type|search)\b"
+    r"|\b(?:khol(?:o|na|iye)?|chalao|chala\s+do|lagao|bajao|likho|likh\s+do|band\s+k(?:a)?ro|(?:open|close|play|pause|search|type)\s+k(?:a)?ro)\b",
+    re.IGNORECASE,
+)
+
+
+def is_pc_order(text: str) -> bool:
+    clean = (text or "").strip()
+    return "?" not in clean and bool(_PC_ORDER_RE.search(clean) or is_screen_action(clean))
+
+
+def is_screen_action(text: str) -> bool:
+    return bool(_SCREEN_ACTION_RE.search((text or "").strip()))
+
+
+def is_invented_transcript(text: str) -> bool:
+    return bool(_STT_INVENTED_RE.match((text or "").strip()))
 
 
 def hinglish_to_command(text: str) -> str | None:
@@ -341,6 +507,18 @@ class FastIntentRouter:
         text = (query or "").strip()
         if not text or len(text) > 120:
             return None
+        subscribe = match_subscribe(text)
+        if subscribe is not None:
+            return self._hit("recipe.youtube_subscribe", subscribe, "Subscribe to the open YouTube channel", t0)
+        note = match_note(text)
+        if note:
+            return self._hit("recipe.notepad_note", {"text": note}, "Write it in Notepad", t0)
+        watch = match_watch(text)
+        if watch:
+            return self._hit("recipe.laptop_watch", {"mode": watch}, f"Laptop watch: {watch}", t0)
+        media = match_media(text)
+        if media:
+            return self._hit("media.control", {"action": media}, f"Media: {media}", t0)
         text = hinglish_to_command(text) or text
 
         # Zero-LLM contextual instant browser shortcuts & relative scroll follow-ups (Freefall instant.py)
@@ -451,7 +629,7 @@ class FastIntentRouter:
             if q:
                 return self._hit(
                     "browser.open_url",
-                    {"url": f"https://www.youtube.com/results?search_query={quote_plus(q)}"},
+                    {"url": f"https://www.youtube.com/results?search_query={quote_plus(q)}", "play": True},
                     f"Play on YouTube: {q}",
                     t0,
                 )

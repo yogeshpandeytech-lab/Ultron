@@ -49,7 +49,7 @@ def test_local_whisper_recovers_from_low_confidence_misdetection():
         "transcript": "gaana kaunsa chal raha hai",
         "language": "en",
     }
-    assert calls == [None, "en"]
+    assert calls == [None, "hi"]  # unclear speech is taken as Hindi, not as Norwegian
 
 
 @pytest.mark.asyncio

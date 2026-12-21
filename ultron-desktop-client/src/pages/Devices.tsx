@@ -283,7 +283,7 @@ export function Devices() {
                 </button>
               </div>
             ) : (
-              <button className="btn-primary" onClick={handleRegisterThisDevice} disabled={!localDeviceId}>
+              <button title="Add this PC to your trusted devices" className="btn-primary" onClick={handleRegisterThisDevice} disabled={!localDeviceId}>
                 Register This Device
               </button>
             )}
@@ -331,7 +331,7 @@ export function Devices() {
                         <strong>{cDev.device_name}</strong> ({cDev.platform})
                         <div className="small-mono">Controller ID: {cDev.device_id}</div>
                       </div>
-                      <button className="btn-primary sm" onClick={() => handleApprovePairing(cDev.device_id)}>
+                      <button title="Allow this device to connect" className="btn-primary sm" onClick={() => handleApprovePairing(cDev.device_id)}>
                         Approve Connection
                       </button>
                     </div>
@@ -352,7 +352,7 @@ export function Devices() {
                   onChange={(e) => setControllerCodeInput(e.target.value.replace(/\D/g, ""))}
                   className="code-input"
                 />
-                <button type="submit" className="btn-primary" disabled={controllerSubmitting || controllerCodeInput.length !== 8}>
+                <button title="Link this device to the other PC with the code" type="submit" className="btn-primary" disabled={controllerSubmitting || controllerCodeInput.length !== 8}>
                   {controllerSubmitting ? "Verifying..." : "Link to Target"}
                 </button>
               </form>
@@ -575,7 +575,7 @@ export function Devices() {
               <span>I have safely saved this device secret.</span>
             </label>
             <div className="dialog-actions">
-              <button
+              <button title="Close this window. The secret is not shown again"
                 className="btn-primary"
                 disabled={!secretModal.confirmed}
                 onClick={() => setSecretModal({ isOpen: false, secret: "", confirmed: false })}

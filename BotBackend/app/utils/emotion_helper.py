@@ -67,7 +67,7 @@ class EmotionHelperService:
             return
         logger.info("Initializing Groq client for emotion classification", extra={"model": self._model})
         try:
-            self._client = Groq(api_key=settings.GROQ_API_KEY)
+            self._client = Groq(max_retries=0, api_key=settings.GROQ_API_KEY)
         except Exception:
             logger.error("Failed to initialize Groq emotion client", exc_info=True)
             raise
@@ -91,6 +91,11 @@ class EmotionHelperService:
         if cached is not None:
             return cached
 
+        from app.providers.llm.orchestrator import _cooling_down, _note_quota_error
+
+        quota_name = f"groq/{self._model}"
+        if _cooling_down(quota_name):
+            raise EmotionClassificationError("The emotion model has used up its quota for now")
         last_exc: Exception | None = None
 
         for attempt in range(1, self._max_retries + 2):  # e.g. retries=2 -> 3 total attempts
@@ -118,7 +123,8 @@ class EmotionHelperService:
 
             except _RETRYABLE_EXCEPTIONS as exc:
                 last_exc = exc
-                if attempt <= self._max_retries:
+                _note_quota_error(quota_name, exc)
+                if attempt <= self._max_retries and not _cooling_down(quota_name):
                     wait = self._retry_backoff_seconds * attempt
                     logger.warning(
                         "Groq emotion classification retryable error, retrying",

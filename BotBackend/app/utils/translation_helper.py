@@ -45,7 +45,7 @@ class TranslationHelper:
         if not models or hasattr(generate, "mock_calls") or type(self.query_llm) is not QueryLLMService:
             return None
         try:
-            reply = await GroqQueryProvider(model_chain=models, timeout=10.0).generate(
+            reply = await GroqQueryProvider(model_chain=models, timeout=20.0).generate(
                 system_prompt=TRANSLATION_SYSTEM_PROMPT, user_prompt=text
             )
             return (reply.text or "").strip() or None

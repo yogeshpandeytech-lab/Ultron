@@ -17,8 +17,11 @@ globalThis.indexedDB = {
       result: {
         objectStoreNames: { contains: () => true },
         createObjectStore: () => {},
-        transaction: () => ({
-          objectStore: () => ({
+        transaction: () => {
+          // A real transaction reports completion after its requests; getLocalDeviceId waits for that.
+          const tx = {};
+          setTimeout(() => tx.oncomplete?.(), 5);
+          tx.objectStore = () => ({
             get: (key) => {
               const r = { result: inMemoryStore.get(key) ?? null };
               setTimeout(() => r.onsuccess?.(), 0);
@@ -36,8 +39,9 @@ globalThis.indexedDB = {
               setTimeout(() => r.onsuccess?.(), 0);
               return r;
             },
-          }),
-        }),
+          });
+          return tx;
+        },
       },
     };
     setTimeout(() => req.onsuccess?.(), 0);

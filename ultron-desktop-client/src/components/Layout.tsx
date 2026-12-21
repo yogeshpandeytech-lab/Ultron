@@ -86,7 +86,7 @@ export function Layout() {
           <StatusPill label={`Core ${nexus.link}`} tone={tone} title={nexus.linkError} />
           {nexus.task.status === "running" && <StatusPill label="Task running" tone="warn" />}
           <div className="who" title={user?.email}>{user?.name}</div>
-          <button
+          <button title="Sign out of ULTRON on this PC and go to the login page"
             className="ghost icon-btn"
             onClick={async () => {
               await signOut();

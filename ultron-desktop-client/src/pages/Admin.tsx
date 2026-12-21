@@ -121,7 +121,7 @@ function LogsTab({ users }: { users: UserProfile[] }) {
         </select>
         <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
         <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-        <button className="primary" onClick={() => void run()} disabled={userId === ""}>Load</button>
+        <button title="Load the data of this user" className="primary" onClick={() => void run()} disabled={userId === ""}>Load</button>
       </div>
       {items && items.length === 0 && <p className="muted">No messages in this range.</p>}
       {items?.map((m) => (
@@ -163,11 +163,11 @@ export function Admin() {
     <section className="page">
       <header className="page-head">
         <h2>Owner Settings</h2>
-        <button className="ghost" onClick={() => void load()}>Refresh</button>
+        <button title="Load the list again from the server" className="ghost" onClick={() => void load()}>Refresh</button>
       </header>
       <div className="tabs">
         {(["users", "features", "logs"] as Tab[]).map((t) => (
-          <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>
+          <button title="Open this section" key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>
             {t === "users" ? "Users" : t === "features" ? "Features" : "Chat logs"}
           </button>
         ))}

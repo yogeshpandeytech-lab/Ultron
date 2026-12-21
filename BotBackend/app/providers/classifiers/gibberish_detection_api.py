@@ -150,6 +150,9 @@ class GibberishDetectionModel:
         language = self._detect_language(text)
         words = text.split()
         bad_words = [w for w in words if self._is_gibberish_token(w)]
+        # One odd word in a long sentence (a name, a misheard word) must not block the whole request.
+        if len(words) >= 8 and len(bad_words) / len(words) <= 0.15:
+            bad_words = []
 
         if not bad_words:
             result = GibberishDetectionResult(False, False, language)

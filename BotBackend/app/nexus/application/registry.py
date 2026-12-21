@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import importlib.util
 import re
 from typing import Any, Callable, Coroutine
 
@@ -32,6 +33,11 @@ def readable_mcp_result(result: Any) -> Any:
         out["ok"] = False
         out["error"] = text[:500] or "The plugin reported an error"
     return out
+
+
+_PLAYWRIGHT_TOOLS = frozenset(
+    {"browser.navigate", "browser.ax_snapshot", "browser.click_node", "browser.type_node", "browser.wait_idle"}
+)
 
 
 class NexusCommandRegistry:
@@ -230,17 +236,23 @@ class NexusCommandRegistry:
         except Exception:
             fg_app = ""
 
+        has_playwright = importlib.util.find_spec("playwright") is not None
         strategy_lines = [
             "=== ULTRON UNIFIED CAPABILITY & OS AWARENESS CATALOG ===",
             f"Runtime OS: {_platform.system()} {_platform.release()} | Python: {_sys.version.split()[0]} | Shell: PowerShell | Active Window: {fg_app or 'unknown'}",
             "OS Best Practices: Teams search=`Ctrl+E`; Browser URL=`Ctrl+L`; Scroll=`input.scroll`/`background.scroll`; prefer `web.fetch`/`web.search`/`connector.gmail.*`/`mcp__*` over brittle pixel clicks; keep step outputs in `{last_output}`.",
             "Always prefer the FASTEST and MOST RELIABLE strategy first; fall back only if needed:",
+            "Never refuse or hand a doable PC/website action back to the user (subscribe, like, follow, play, type, click). If the faster ways fail, do it in the open app with UI Automation and then the screen (GUI) loop, and check it happened. Confirmation rules for sending, paying and deleting still apply.",
             "1. FastRouter (<10ms, reliability=very_high): Single-step OS/app/volume/battery/screenshot/lock commands. Fallback -> App Catalog / CLI.",
             "2. App Catalog (fast, reliability=high): app.open / app.close by app_name. Fallback -> CLI/PowerShell or Win32 UIA.",
             "3. CLI / PowerShell & File Tools (fast, reliability=high): system.shell_exec, file.read/create/write/delete, system.* commands. Fallback -> CodeAgent.",
             "4. CodeAgent (medium, reliability=high): code.exec for safe, bounded Python/PowerShell data processing, parsing, or multi-file automation. Fallback -> CLI or Win32 UIA.",
             "5. MCP Tools (medium, reliability=high): External mcp__* tools for GitHub/Filesystem/DB/APIs. Fallback -> CodeAgent or Web Search.",
-            "6. Browser DOM/AX Automation (fast-medium, reliability=high): browser.navigate, browser.ax_snapshot, browser.click_node, browser.type_node (supports domain-scoped <secret:name> injection), browser.wait_idle. ALWAYS prefer browser.* over blind pixel clicking for web pages. Fallback -> Win32 UIA / Vision GUI Loop.",
+            (
+                "6. Browser DOM/AX Automation (fast-medium, reliability=high): browser.navigate, browser.ax_snapshot, browser.click_node, browser.type_node (supports domain-scoped <secret:name> injection), browser.wait_idle. ALWAYS prefer browser.* over blind pixel clicking for web pages. Fallback -> Win32 UIA / Vision GUI Loop."
+                if has_playwright
+                else "6. Web pages: browser.open_url to open one; then ui.step in the user's own Chrome/Edge window (buttons carry their full name, e.g. 'Subscribe to NAME.')."
+            ),
             "7. Win32 UIA (medium, reliability=medium-high): input.mouse_click / input.type_text / input.key_press with grounded UI element IDs. Fallback -> Vision GUI Loop.",
             "8. Vision GUI Loop (slower, reliability=medium): Screen-frame SoM [0][1][2] + self-reflection visual clicking when no CLI/MCP/Browser/UIA API exists.",
             "9. Memory Vault / RAG / Web Search (fast-medium, reliability=high): web.search, web.fetch, web.search_agent, personal organizer & Qdrant RAG.",
@@ -251,6 +263,8 @@ class NexusCommandRegistry:
         # prompt stays small enough for free-tier per-minute token limits.
         mcp_by_server: dict[str, list[str]] = {}
         for cmd in self._commands.values():
+            if not has_playwright and cmd["name"] in _PLAYWRIGHT_TOOLS:
+                continue
             args = ", ".join(list(((cmd.get("parameters_schema") or {}).get("properties") or {}))[:6])
             if cmd.get("source") == "mcp":
                 desc = str(cmd.get("description") or "")
@@ -660,6 +674,10 @@ def build_default_registry() -> NexusCommandRegistry:
             "type": "object",
             "properties": {
                 "url": {"type": "string", "description": "HTTP/HTTPS URL to open"},
+                "play": {
+                    "type": "boolean",
+                    "description": "With a YouTube search URL: start the first video (use when asked to play a song or video)",
+                },
             },
             "required": ["url"],
         },
@@ -1120,9 +1138,47 @@ def build_default_registry() -> NexusCommandRegistry:
         from app.nexus.infrastructure.windows_ui_step import ui_step
 
         known = ("do", "name", "role", "automation_id", "value", "expect", "expect_gone", "index", "timeout_s")
-        return await asyncio.to_thread(
+        res = await asyncio.to_thread(
             ui_step, target_app=target_app, **{k: kwargs[k] for k in known if kwargs.get(k) is not None}
         )
+        wanted = str(kwargs.get("name") or "")
+        if wanted and res.get("ok") is False and res.get("stage") == "find" and not res.get("blocked"):
+            # Some apps draw their buttons without naming them to Windows: read the picture instead.
+            from app.nexus.infrastructure.screen_text import read_window
+
+            try:
+                seen = await asyncio.to_thread(read_window, target_app, wanted)
+                if seen.get("found"):
+                    res["seen_on_screen"] = seen["summary"]
+                    res["reason"] = f"{res.get('reason')} {seen['summary']} Use a full name from here, or input.mouse_click there."
+            except Exception as exc:
+                logger.info("ui.step screen lookup failed: %s", type(exc).__name__)
+        return res
+
+    async def _exec_click_named(name: str, where: str = "", **kwargs: Any) -> dict[str, Any]:
+        from app.nexus.infrastructure.screen_text import click_and_check, click_target
+
+        target = await asyncio.to_thread(click_target, where or "")
+        if not target:
+            return {"ok": False, "reason": "No window to click in. Open the app first."}
+        return await asyncio.to_thread(click_and_check, target, name)
+
+    async def _exec_screen_read(target_app: str = "", find: str = "", question: str = "", **kwargs: Any) -> dict[str, Any]:
+        from app.nexus.infrastructure.screen_text import read_window
+
+        res = await asyncio.to_thread(read_window, target_app or "", find or "", bool(question))
+        image = res.pop("image_base64", "")
+        if question and image:
+            from app.providers.llm.orchestrator import LLMOrchestrator
+
+            try:
+                answer = await LLMOrchestrator().generate_vision(
+                    query=f"{question}\nAnswer in one or two sentences, only from what is visible.", image_base64=image
+                )
+                res["summary"] = f"Picture: {answer.strip()[:500]}\n{res.get('summary', '')}"
+            except Exception as exc:
+                logger.info("screen.read picture question failed: %s", type(exc).__name__)
+        return res
 
     async def _exec_capture_private(target_app: str, **kwargs: Any) -> dict[str, Any]:
         from app.nexus.infrastructure.windows_background import capture_private_window
@@ -1220,6 +1276,51 @@ def build_default_registry() -> NexusCommandRegistry:
         speed="medium",
         reliability="high",
         fallback_to=["uia.invoke", "background.click"],
+    )
+
+    registry.register(
+        "ui.click_named",
+        description="Click a button, tab or link by its visible name in the user's window and check that the window changed.",
+        risk=NexusRisk.SAFE,
+        requires_confirmation=False,
+        requires_screenshot=False,
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Visible name"},
+                "where": {"type": "string", "description": "App or part of the window title; empty = the user's front window"},
+            },
+            "required": ["name"],
+        },
+        handler=_exec_click_named,
+        when_to_use="One plain click on something with a name",
+        speed="fast",
+        reliability="high",
+        fallback_to=["ui.step", "screen.read"],
+    )
+
+    registry.register(
+        "screen.read",
+        description=(
+            "See what is on a window: its buttons, boxes and text with exact (x,y) positions. "
+            "'find' looks for one thing; 'question' asks a vision model about the picture."
+        ),
+        risk=NexusRisk.SAFE,
+        requires_confirmation=False,
+        requires_screenshot=False,
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "target_app": {"type": "string", "description": "App or part of the window title; empty = the user's front window"},
+                "find": {"type": "string", "description": "Visible words of the thing to find"},
+                "question": {"type": "string", "description": "Only for icons or pictures without any text (slower)"},
+            },
+        },
+        handler=_exec_screen_read,
+        when_to_use="Before any input.mouse_click, when ui.step cannot find a control, and to check what a page shows",
+        speed="fast",
+        reliability="high",
+        fallback_to=["ui.step"],
     )
 
     registry.register(
@@ -1331,6 +1432,100 @@ def build_default_registry() -> NexusCommandRegistry:
         from app.nexus.application.recipes import run_system_report_teams
 
         return await run_system_report_teams(person=person, note=note, user_id=user_id, confirmed=bool(confirmed))
+
+    async def _exec_youtube_subscribe(channel: str = "", **kwargs: Any) -> dict[str, Any]:
+        from app.nexus.infrastructure.youtube_subscribe import subscribe_open_channel
+
+        return await asyncio.to_thread(subscribe_open_channel, channel or "")
+
+    registry.register(
+        "recipe.youtube_subscribe",
+        description="Subscribe to the YouTube channel open in the user's own browser, and check that it worked.",
+        risk=NexusRisk.SAFE,
+        requires_confirmation=False,
+        requires_screenshot=False,
+        parameters_schema={
+            "type": "object",
+            "properties": {"channel": {"type": "string", "description": "Channel name, only if the user said one"}},
+        },
+        handler=_exec_youtube_subscribe,
+        when_to_use="User asks to subscribe to this / the open YouTube channel",
+        speed="fast",
+        reliability="high",
+        fallback_to=["ui.step"],
+    )
+
+    async def _exec_notepad_note(text: str = "", **kwargs: Any) -> dict[str, Any]:
+        from app.nexus.infrastructure.notepad_note import write_note
+
+        return await asyncio.to_thread(write_note, text)
+
+    registry.register(
+        "recipe.notepad_note",
+        description="Write the given text in Notepad: saves a new .txt on the Desktop, opens it, and checks the window.",
+        risk=NexusRisk.SAFE,
+        requires_confirmation=False,
+        requires_screenshot=False,
+        parameters_schema={
+            "type": "object",
+            "properties": {"text": {"type": "string", "description": "The full text to write"}},
+            "required": ["text"],
+        },
+        handler=_exec_notepad_note,
+        when_to_use="User asks to write something in Notepad",
+        speed="fast",
+        reliability="high",
+        fallback_to=["ui.step"],
+    )
+
+    async def _exec_media_control(action: str = "", **kwargs: Any) -> dict[str, Any]:
+        from app.nexus.infrastructure.media_control import control_media
+
+        return await asyncio.to_thread(control_media, action)
+
+    registry.register(
+        "media.control",
+        description="Pause, resume or skip the song/video that is already playing in any app, and check that it worked.",
+        risk=NexusRisk.SAFE,
+        requires_confirmation=False,
+        requires_screenshot=False,
+        parameters_schema={
+            "type": "object",
+            "properties": {"action": {"type": "string", "enum": ["pause", "play", "next", "previous"]}},
+            "required": ["action"],
+        },
+        handler=_exec_media_control,
+        when_to_use="User asks to pause/stop/resume/skip what is playing",
+        speed="fast",
+        reliability="high",
+        fallback_to=["ui.step"],
+    )
+
+    async def _exec_laptop_watch(mode: str = "report", **kwargs: Any) -> dict[str, Any]:
+        from app.services.laptop_watch import command
+
+        return command(mode)
+
+    registry.register(
+        "recipe.laptop_watch",
+        description=(
+            "Watch this laptop for the user: 'on'/'off' start or stop it, 'report' tells which messages came and which "
+            "apps opened, closed or want attention, 'read' reads out the reply draft that is ready."
+        ),
+        risk=NexusRisk.SAFE,
+        requires_confirmation=False,
+        requires_screenshot=False,
+        parameters_schema={
+            "type": "object",
+            "properties": {"mode": {"type": "string", "enum": ["on", "off", "report", "read"]}},
+            "required": ["mode"],
+        },
+        handler=_exec_laptop_watch,
+        when_to_use="User asks to keep an eye on the laptop, or asks what happened on it",
+        speed="fast",
+        reliability="high",
+        fallback_to=[],
+    )
 
     registry.register(
         "recipe.system_report_teams",

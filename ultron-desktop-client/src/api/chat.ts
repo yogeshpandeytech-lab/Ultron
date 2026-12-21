@@ -34,7 +34,7 @@ export async function transcribeAudio(blob: Blob, userId: string): Promise<strin
   const ext = blob.type.includes("ogg") ? "ogg" : blob.type.includes("mp4") ? "mp4" : "webm";
   form.append("file", blob, `speech.${ext}`);
   form.append("user_id", userId);
-  const { data } = await api.post("/speech/transcribe", form, { timeout: 60_000 });
+  const { data } = await api.post("/speech/transcribe", form, { timeout: 180_000 });
   const body = unwrap<{ text?: string; transcript?: string }>(data);
   return (body.text ?? body.transcript ?? "").trim();
 }

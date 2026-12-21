@@ -22,6 +22,7 @@
  */
 
 import { isTauri, tauriInvoke } from "./tauri.ts";
+import { createUUID } from "./id.ts";
 
 const DB_NAME = "nexus_device_db";
 const DB_VERSION = 1;
@@ -158,7 +159,7 @@ export async function getLocalDeviceId(): Promise<string> {
     try {
       const existing = await tauriInvoke<string | null>("get_local_device_id");
       if (existing) return existing;
-      const newId = `ultron-win-${crypto.randomUUID().slice(0, 8)}`;
+      const newId = `ultron-win-${createUUID().slice(0, 8)}`;
       await tauriInvoke("set_local_device_id", { deviceId: newId });
       return newId;
     } catch {
@@ -166,7 +167,7 @@ export async function getLocalDeviceId(): Promise<string> {
     }
   }
 
-  return idbGetOrCreate("local_device_id", `${isTauri() ? "ultron-win" : "ultron-web"}-${crypto.randomUUID().slice(0, 8)}`);
+  return idbGetOrCreate("local_device_id", `${isTauri() ? "ultron-win" : "ultron-web"}-${createUUID().slice(0, 8)}`);
 }
 
 /**
@@ -182,5 +183,5 @@ export async function getControllerDeviceId(): Promise<string> {
     }
   }
 
-  return idbGetOrCreate("controller_device_id", `nexus-ctrl-${crypto.randomUUID().slice(0, 8)}`);
+  return idbGetOrCreate("controller_device_id", `nexus-ctrl-${createUUID().slice(0, 8)}`);
 }

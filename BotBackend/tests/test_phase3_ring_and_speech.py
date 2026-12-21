@@ -99,7 +99,8 @@ async def test_react_loop_propagates_last_output_across_cross_app_steps(tmp_path
     assert res["type"] == "nexus.task.completed"
     assert executed_params[1][0] == "connector.gmail.send_email"
     assert executed_params[1][1]["body"] == "Summary: Top 3 breakthroughs in 2026."
-    assert any("Latest Output: Top 3 breakthroughs in 2026." in p for p in seen_prompts)
+    # Web text reaches the planner fenced as untrusted, so it does not directly follow the label.
+    assert any("Latest Output:" in p and "Top 3 breakthroughs in 2026." in p for p in seen_prompts)
 
 
 @pytest.mark.asyncio

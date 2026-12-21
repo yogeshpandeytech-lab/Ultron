@@ -1,7 +1,9 @@
+import time
 import logging
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile, status
 
+from app.core.exceptions import NoSpeechDetectedError
 from app.api.deps import DeepgramProviderDep, rate_limit
 from app.api.response_factory import ResponseHandler
 from app.config import settings
@@ -74,6 +76,10 @@ def detect_audio_container(data: bytes) -> str:
         return "mp4/m4a"
 
     return "unknown"
+
+
+_wake_busy = False
+_wake_done_at = 0.0
 
 
 @router.post(
@@ -214,7 +220,19 @@ async def transcribe_audio(
             "mp4/m4a": ".m4a",
         }
         inferred_name = file.filename or f"audio{ext_map.get(actual_container, '.webm')}"
-        result = await FastHybridSTTProvider().transcribe(content, filename=inferred_name)
+        if inferred_name == "wake.webm":
+            # "Hey Ultron" listening sends clips without end. One at a time, with a pause between,
+            # so it cannot take the whole CPU away from the command the user is actually speaking.
+            global _wake_busy, _wake_done_at
+            if _wake_busy or time.monotonic() - _wake_done_at < 8:
+                raise NoSpeechDetectedError("Wake listening skipped: still busy.")
+            _wake_busy = True
+            try:
+                result = await FastHybridSTTProvider().transcribe(content, filename=inferred_name, local_only=True)
+            finally:
+                _wake_busy, _wake_done_at = False, time.monotonic()
+        else:
+            result = await FastHybridSTTProvider().transcribe(content, filename=inferred_name)
 
     raw_transcript = result.get("transcript", "")
     clean_transcript, spans = mask_secrets(raw_transcript)

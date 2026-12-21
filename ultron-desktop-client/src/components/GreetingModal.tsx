@@ -133,7 +133,7 @@ export function GreetingModal({
             >
               💬 WhatsApp {hasPhone && target.phone ? `(${target.phone})` : "(No phone)"}
             </button>
-            <button
+            <button title="Send this greeting as a Teams message"
               type="button"
               className={channel === "teams" ? "primary mini" : "ghost mini"}
               disabled={sending}
@@ -172,10 +172,10 @@ export function GreetingModal({
           )}
 
           <div className="row end gap" style={{ marginTop: 4 }}>
-            <button type="button" className="ghost" onClick={onClose} disabled={sending}>
+            <button title="Close without sending anything" type="button" className="ghost" onClick={onClose} disabled={sending}>
               Cancel
             </button>
-            <button type="submit" className="primary" disabled={sending || (channel === "email" && !hasEmail)}>
+            <button title="Send this greeting to the contact now" type="submit" className="primary" disabled={sending || (channel === "email" && !hasEmail)}>
               {sending ? "Sending..." : channel === "email" ? "Send Email Now" : `Launch ${channel === "teams" ? "Teams" : "WhatsApp"}`}
             </button>
           </div>

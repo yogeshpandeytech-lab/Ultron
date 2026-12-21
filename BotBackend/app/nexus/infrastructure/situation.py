@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -189,8 +190,51 @@ def _slow_facts() -> dict[str, Any]:
     return facts
 
 
-def collect_snapshot() -> dict[str, Any]:
-    return {"windows": list_windows(), "facts": _slow_facts(), "remembered": dict(_remembered)}
+_MEDIA_GOAL = re.compile(
+    r"\b(?:play|playing|pause|paused|resume|stop|song|music|video|youtube|spotify|gaana|gana)\b|गाना|गीत|वीडियो",
+    re.IGNORECASE,
+)
+
+_MEDIA_SCRIPT = r"""
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+[Console]::OutputEncoding=[System.Text.Encoding]::UTF8
+$asTask=([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function waitOp($op,$type){ $task=$asTask.MakeGenericMethod($type).Invoke($null,@($op)); [void]$task.Wait(4000); $task.Result }
+$managerType=[Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime]
+$propsType=[Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties,Windows.Media.Control,ContentType=WindowsRuntime]
+foreach($s in (waitOp ($managerType::RequestAsync()) $managerType).GetSessions()){
+  $p=waitOp ($s.TryGetMediaPropertiesAsync()) $propsType
+  "$($s.SourceAppUserModelId)`t$($s.GetPlaybackInfo().PlaybackStatus)`t$($p.Title)"
+}
+"""
+
+
+def media_sessions() -> list[dict[str, str]]:
+    """What Windows' media controls report as playing or paused, private titles hidden."""
+    if not _is_win32():
+        return []
+    try:
+        done = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", _MEDIA_SCRIPT],
+            capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except Exception as e:
+        logger.debug("situation: media state failed: %s", e)
+        return []
+    found = []
+    for line in done.stdout.decode("utf-8", errors="replace").splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) == 3:
+            app, status, title = parts
+            found.append({"app": app, "status": status, "title": safe_title(title, app)})
+    return found
+
+
+def collect_snapshot(goal: str = "") -> dict[str, Any]:
+    snap = {"windows": list_windows(), "facts": _slow_facts(), "remembered": dict(_remembered)}
+    if _MEDIA_GOAL.search(goal or ""):
+        snap["media"] = media_sessions()
+    return snap
 
 
 def format_snapshot(snap: dict[str, Any]) -> str:
@@ -207,6 +251,9 @@ def format_snapshot(snap: dict[str, Any]) -> str:
             lines.append("- Other open windows: " + "; ".join(others))
         if any(w["private"] for w in wins):
             lines.append("- Windows marked [private ...] may hold secrets: never type into, read out or close them.")
+    if "media" in snap:
+        playing = [f"{m['app']} {m['status']} \"{m['title']}\"" for m in snap["media"]]
+        lines.append("- Media (verify play/pause/stop goals against this): " + ("; ".join(playing) or "nothing is playing"))
     facts = snap.get("facts") or {}
     hw = [f"{k}={facts[k]}" for k in ("cpu_pct", "ram", "disk", "battery", "network", "displays") if k in facts]
     if hw:

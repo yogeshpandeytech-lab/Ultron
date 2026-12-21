@@ -21,7 +21,7 @@ class GeminiQueryProvider:
     def __init__(
         self,
         model_name: str | None = None,
-        timeout: float = 15.0,
+        timeout: float = 30.0,
         api_key_env: str | None = None,
     ):
         self._explicit_model_name = model_name
