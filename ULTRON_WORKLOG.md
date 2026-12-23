@@ -642,3 +642,13 @@ Owner: the birthday mail showed "Techfeature ChatBot"; ULTRON is "Assistant of Y
 
 - The app ran from the owner's VS Code terminal (`npm run tauri dev`, since 08:00). Stopped only that npm tree (taskkill /T on its npm process), not the VS Code terminal.
 - Backend restarted in tab c67; app now runs in tab c68 (`npm run tauri dev` in ultron-desktop-client). Window up 13:27, owner connected (nexus x2, chat x1). Health 10 ok (first read right after start showed some fail/degraded while warming up).
+
+## 2026-12-23 13:35-13:40 Commit + push (owner asked: "commit and push the code")
+
+- Commit on branch ultron-2026-12-21-web-base-model (153 files). Pushed to origin (new branch on GitHub).
+- Left out: BotBackend/test_output.txt, test_unicode.txt, verify.txt (stray outputs), ultron-desktop-client/tsconfig.node.tsbuildinfo, reports/ (8 MB video + xlsx), and .github/workflows/ci.yml: GitHub refused it because this machine's GitHub login has no "workflow" scope. ci.yml is still on disk, uncommitted.
+- Checked before: .env and data/plugin_secrets.dpapi git-ignored; no API keys or personal email addresses in the changes.
+
+## 2026-12-23 14:05 .env.example made complete
+
+Owner asked how someone who pulls the repo knows what to put in .env. BotBackend/.env.example already exists and README says "copy .env.example .env", but 10 settings of the real .env were missing: OLLAMA_BASE_URL/MODEL/VISION_MODEL, FREE_LLM_MODELS_BASE_URL/API_KEY/MODEL, HINGLISH_MODEL, ELEVENLABS_STT/TTS_MODEL, QWEN_ASR_MODEL; also OWNER_FULL_NAME. Added with code defaults and empty keys (no secrets). Now every setting name in the real .env is in the example. Not committed yet.
