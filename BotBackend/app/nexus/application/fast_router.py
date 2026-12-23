@@ -305,16 +305,27 @@ def match_click(text: str) -> dict[str, str] | None:
 
 
 # An order to operate the PC, used only when the intent model gave no usable answer.
+# 23 Dec: "Neera Pande ko message bhejo", "Increase the system volume by 70%" and "Stop the song" were missed and
+# went to the question-answer path, which once even replied "Sending message now" with nothing sent.
 _PC_ORDER_RE = re.compile(
-    r"^(?:please\s+)?(?:open|launch|start|close|play|pause|type|search)\b"
-    r"|\b(?:khol(?:o|na|iye)?|chalao|chala\s+do|lagao|bajao|likho|likh\s+do|band\s+k(?:a)?ro|(?:open|close|play|pause|search|type)\s+k(?:a)?ro)\b",
+    r"^(?:please\s+|ok\s+|ab\s+)?(?:open|launch|start|close|play|pause|stop|resume|type|search|send|message|reply|"
+    r"increase|decrease|raise|lower|mute|unmute|turn\s+(?:on|off|up|down)|set\s+(?:the\s+)?volume)\b"
+    r"|\b(?:khol(?:o|na|iye)?|chalao|chala\s+do|lagao|bajao|likho|likh\s+do|band\s+k(?:a)?r(?:o|do|iye)|"
+    r"bhej(?:o|na|do|\s+do|iye)|badha(?:o|\s+do)|kam\s+k(?:a)?r(?:o|do)|rok(?:o|\s+do)|"
+    r"(?:open|close|play|pause|stop|search|type|send|mute|unmute)\s+k(?:a)?ro)\b"
+    r"|(?:खोलो|चलाओ|बजाओ|लगाओ|भेजो|भेज\s*दो|बंद\s*करो|बढ़ाओ|कम\s*करो|रोको)",
     re.IGNORECASE,
 )
 
 
+# Text the owner wants typed or sent ("yeh prompt likho: \"...?\"") is quoted; its "?" is not the owner asking.
+_QUOTED_RE = re.compile(r'"[^"]*"|“[^”]*”|\'[^\']{8,}\'')
+
+
 def is_pc_order(text: str) -> bool:
     clean = (text or "").strip()
-    return "?" not in clean and bool(_PC_ORDER_RE.search(clean) or is_screen_action(clean))
+    unquoted = _QUOTED_RE.sub(" ", clean)
+    return "?" not in unquoted and bool(_PC_ORDER_RE.search(unquoted) or is_screen_action(unquoted))
 
 
 def is_screen_action(text: str) -> bool:
@@ -349,13 +360,13 @@ _YT_PLAY_RE = re.compile(
     r"^(?:please\s+)?play\s+(?P<query>.{2,80}?)(?:\s+on\s+youtube|\s+video)[.!?]*$",
     re.IGNORECASE,
 )
+# Websites with no desktop program. Apps that have both (WhatsApp, ChatGPT...) open as apps and fall back
+# to their website on the desktop (policy.WEB_VERSIONS).
 _SITE_SHORTCUTS: dict[str, str] = {
     "youtube": "https://www.youtube.com",
     "gmail": "https://mail.google.com",
     "github": "https://github.com",
-    "chatgpt": "https://chatgpt.com",
     "linkedin": "https://www.linkedin.com",
-    "whatsapp": "https://web.whatsapp.com",
     "google": "https://www.google.com",
 }
 _GUIDE_UI_RE = re.compile(

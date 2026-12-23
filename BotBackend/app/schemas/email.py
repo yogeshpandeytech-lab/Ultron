@@ -27,7 +27,7 @@ class TemplateEmailRequest(BaseModel):
     button_url: str | None = None
     accent_color: str = "#2563eb"
     preheader: str | None = None
-    brand_name: str = "Techfeature ChatBot"
+    brand_name: str | None = None  # None = settings.brand_line
 
 
 class EmailDetail(BaseModel):

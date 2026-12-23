@@ -1,5 +1,42 @@
 /// <reference types="cypress" />
 
+/**
+ * These tests check the pages only. Real sockets to the backend were refused (fake login), the app kept
+ * reconnecting, and after about 15 tests the browser had no free connection left for the page's own requests.
+ */
+class QuietSocket extends EventTarget {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  readyState = 0;
+  bufferedAmount = 0;
+  binaryType = "blob";
+  onopen: ((e: Event) => void) | null = null;
+  onmessage: ((e: MessageEvent) => void) | null = null;
+  onclose: ((e: Event) => void) | null = null;
+  onerror: ((e: Event) => void) | null = null;
+
+  constructor(readonly url: string) {
+    super();
+    setTimeout(() => {
+      this.readyState = 1;
+      this.onopen?.(new Event("open"));
+      this.dispatchEvent(new Event("open"));
+    }, 20);
+  }
+
+  send() {}
+
+  close() {
+    this.readyState = 3;
+  }
+}
+
+Cypress.on("window:before:load", (win) => {
+  (win as unknown as { WebSocket: unknown }).WebSocket = QuietSocket;
+});
+
 describe('ULTRON 2050 Complete UI Integration Test', () => {
   const apiIntercepts = () => {
     // Catch-all first (later intercepts win): the fake session must never reach a real backend.
@@ -232,6 +269,8 @@ describe('ULTRON 2050 Complete UI Integration Test', () => {
   };
 
   beforeEach(() => {
+    // No test may reach the real backend: it rejects the fake login and the app then signs out.
+    cy.intercept("**/api/v1/**", { statusCode: 200, body: {} });
     cy.seedUltronAdminSession();
   });
 

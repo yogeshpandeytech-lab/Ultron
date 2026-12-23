@@ -5,6 +5,7 @@ import type {
   PipelineStageNode,
   PipelineStreamEvent,
   TaskState,
+  ThinkingEntry,
 } from "../hooks/NexusProvider";
 
 export interface CommandCenterProps {
@@ -398,6 +399,7 @@ export function CommandCenterArchitecture({
 
         {/* Right Telemetry Rail: Real-Time Gauge + Event Stream + Service Health */}
         <aside className="cc-right-col">
+          {taskState.status === "running" && <LiveThought entries={taskState.thinking ?? []} />}
           <div className="cc-side-card">
             <div className="row between" style={{ marginBottom: 8 }}>
               <strong style={{ fontSize: 13 }}>Execution in Real Time</strong>
@@ -489,5 +491,32 @@ export function CommandCenterArchitecture({
         </aside>
       </div>
     </section>
+  );
+}
+
+/**
+ * What ULTRON is doing or thinking right now. Each new step replaces the last one, and the card goes
+ * away when the task ends: only the final answer stays on screen (owner's choice, 2026-12-22).
+ */
+function LiveThought({ entries }: { entries: ThinkingEntry[] }) {
+  const now = entries[entries.length - 1];
+  return (
+    <div className="cc-side-card cc-thinking">
+      <div className="row between" style={{ marginBottom: 8 }}>
+        <strong style={{ fontSize: 13 }}>Abhi kya chal raha hai</strong>
+        <span className="small muted">{now?.model || "Soch raha hai..."}</span>
+      </div>
+      {now ? (
+        <div key={now.at} className="cc-thinking-now">
+          <div className="cc-event-title">
+            {now.step !== null ? `Step ${now.step}` : "Soch"}
+            {now.action ? ` · ${now.action}` : ""}
+          </div>
+          <div className="cc-event-sub cc-thinking-text">{now.text}</div>
+        </div>
+      ) : (
+        <div className="muted small">Kaam shuru ho raha hai...</div>
+      )}
+    </div>
   );
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useLocation } from "react-router-dom";
 import {
   RECURRENCE_OPTIONS,
   createTask,
@@ -15,6 +16,13 @@ import { Icon } from "../components/Icon";
 import { useToast } from "../components/Toast";
 import { useNexus } from "../hooks/NexusProvider";
 
+const RUN_STATUS_LABEL: Record<string, string> = {
+  running: "Running",
+  done: "Done",
+  waiting: "Waiting for your approval",
+  failed: "Failed",
+};
+
 /** Personal Tasks & Routines Organizer: daily schedule, recurring routines, and completion tracking. */
 export function Tasks() {
   const toast = useToast();
@@ -23,18 +31,17 @@ export function Tasks() {
   const [tasks, setTasks] = useState<OrganizerTask[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [autoRunEnabled, setAutoRunEnabled] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem("ultron_autorun_routines") === "1";
-    } catch {
-      return false;
-    }
-  });
-
   const [title, setTitle] = useState("");
   const [dueTime, setDueTime] = useState("");
   const [recurrence, setRecurrence] = useState<TaskRecurrence>("none");
   const [notes, setNotes] = useState("");
+  const [autoRun, setAutoRun] = useState(false);
+  const [openRunsId, setOpenRunsId] = useState<string | null>(null);
+  // A clicked toast opens "/tasks#task-<id>": show that task's results.
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash.startsWith("#task-")) setOpenRunsId(hash.slice("#task-".length));
+  }, [hash]);
 
   const load = useCallback(
     async (date: string) => {
@@ -55,37 +62,6 @@ export function Tasks() {
     void load(selectedDate);
   }, [load, selectedDate]);
 
-  useEffect(() => {
-    if (!autoRunEnabled || loading || selectedDate !== todayDateString()) return;
-    if (nexus.task.status === "running") return;
-    const now = new Date();
-    const nowMinutes = now.getHours() * 60 + now.getMinutes();
-    const nextRoutine = tasks.find((t) => {
-      if (t.completed || t.recurrence === "none") return false;
-      if (/\b(walk|workout|gym|dinner|checkup|appointment|doctor|bill|timesheet|triage)\b/i.test(t.title)) return false;
-      if (t.due_time) {
-        const [hh, mm] = t.due_time.split(":").map(Number);
-        if (!Number.isNaN(hh) && !Number.isNaN(mm)) {
-          const schedMin = hh * 60 + mm;
-          // Do not retroactively auto-launch routines scheduled more than 15 minutes earlier or far in the future.
-          if (Math.abs(nowMinutes - schedMin) > 15) return false;
-        }
-      }
-      try {
-        return window.sessionStorage.getItem(`ultron_autorun_done_${selectedDate}_${t.id}`) !== "1";
-      } catch {
-        return true;
-      }
-    });
-    if (!nextRoutine) return;
-    try {
-      window.sessionStorage.setItem(`ultron_autorun_done_${selectedDate}_${nextRoutine.id}`, "1");
-    } catch {
-      // ignore
-    }
-    toast.push("info", `Auto-running routine: ${nextRoutine.title}`);
-    nexus.runTask(nextRoutine.title);
-  }, [autoRunEnabled, loading, nexus, selectedDate, tasks, toast]);
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
@@ -99,12 +75,14 @@ export function Tasks() {
         due_time: dueTime.trim() || undefined,
         recurrence,
         notes: notes.trim() || undefined,
+        auto_run: autoRun,
       });
       setTasks((prev) => sortOrganizerTasks([created, ...prev]));
       setTitle("");
       setDueTime("");
       setNotes("");
       setRecurrence("none");
+      setAutoRun(false);
       toast.push("ok", `Added "${created.title}"`);
     } catch (err) {
       toast.push("error", errorMessage(err, "Failed to create task"));
@@ -123,6 +101,16 @@ export function Tasks() {
       setTasks((prev) =>
         sortOrganizerTasks(prev.map((t) => (t.id === task.id ? updated : t))),
       );
+    } catch (err) {
+      toast.push("error", errorMessage(err, "Failed to update task"));
+    }
+  };
+
+  const handleAutoRun = async (task: OrganizerTask) => {
+    try {
+      const updated = await updateTask(task.id, { auto_run: !task.auto_run });
+      setTasks((prev) => sortOrganizerTasks(prev.map((t) => (t.id === task.id ? updated : t))));
+      toast.push("info", updated.auto_run ? `ULTRON will do "${task.title}" at its time` : `"${task.title}" will not run by itself`);
     } catch (err) {
       toast.push("error", errorMessage(err, "Failed to update task"));
     }
@@ -156,23 +144,6 @@ export function Tasks() {
             value={selectedDate}
             onChange={(e) => setSelectedDate(e.target.value || todayDateString())}
           />
-          <button
-            type="button"
-            className={autoRunEnabled ? "primary" : "ghost"}
-            onClick={() => {
-              const next = !autoRunEnabled;
-              setAutoRunEnabled(next);
-              try {
-                window.localStorage.setItem("ultron_autorun_routines", next ? "1" : "0");
-              } catch {
-                // ignore
-              }
-              toast.push("info", next ? "Auto-Run Routines ON" : "Auto-Run Routines OFF");
-            }}
-            title="Automatically run pending recurring routines scheduled for today"
-          >
-            <Icon name="bolt" size={14} /> {autoRunEnabled ? "Auto-Run ON" : "Auto-Run OFF"}
-          </button>
           <button title="Go to today's tasks"
             type="button"
             className="ghost"
@@ -238,6 +209,10 @@ export function Tasks() {
               disabled={saving}
             />
           </label>
+          <label className="row" style={{ gap: "6px" }} title="ULTRON does this task by itself at its time and saves the result under it">
+            <input type="checkbox" checked={autoRun} onChange={(e) => setAutoRun(e.target.checked)} disabled={saving} />
+            <span className="small">ULTRON does it by itself</span>
+          </label>
           <button title="Add this task to the selected day" type="submit" className="primary" disabled={saving || !title.trim()}>
             {saving ? "Adding..." : "Add Task"}
           </button>
@@ -255,10 +230,8 @@ export function Tasks() {
             const recLabel =
               RECURRENCE_OPTIONS.find((o) => o.value === task.recurrence)?.label ?? task.recurrence;
             return (
-              <div
-                key={task.id}
-                className={`task-item-row${task.completed ? " completed" : ""}`}
-              >
+              <div key={task.id} id={`task-${task.id}`}>
+              <div className={`task-item-row${task.completed ? " completed" : ""}`}>
                 <label className="task-item-main">
                   <input
                     type="checkbox"
@@ -272,6 +245,7 @@ export function Tasks() {
                       {task.recurrence !== "none" && (
                         <span className="recurrence-badge">{recLabel}</span>
                       )}
+                      {task.auto_run && <span className="cap-pill" title="ULTRON does it by itself">Auto</span>}
                     </div>
                     {task.notes && (
                       <p className="muted small" style={{ margin: "4px 0 0" }}>
@@ -296,6 +270,24 @@ export function Tasks() {
                   </button>
                   <button
                     type="button"
+                    className={task.auto_run ? "primary" : "ghost"}
+                    onClick={() => void handleAutoRun(task)}
+                    title={task.auto_run ? "ULTRON does it at its time. Click to turn off" : "Let ULTRON do it by itself at its time"}
+                    aria-label={`Auto run ${task.title}`}
+                  >
+                    <Icon name="bolt" size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => setOpenRunsId(openRunsId === task.id ? null : task.id)}
+                    title="What happened when ULTRON ran it"
+                    aria-label={`Results of ${task.title}`}
+                  >
+                    Results ({task.runs.length})
+                  </button>
+                  <button
+                    type="button"
                     className="ghost danger-btn"
                     onClick={() => void handleDelete(task)}
                     title={`Delete ${task.title}`}
@@ -304,6 +296,19 @@ export function Tasks() {
                     <Icon name="trash" size={14} />
                   </button>
                 </div>
+              </div>
+              {openRunsId === task.id && (
+                <div className="task-runs">
+                  {task.runs.length === 0 && <p className="muted small">ULTRON has not run this yet.</p>}
+                  {[...task.runs].reverse().map((run) => (
+                    <div key={run.date} className="task-run">
+                      <span className="cap-pill">{run.date} {run.started ?? ""}{run.finished ? `-${run.finished}` : ""}</span>{" "}
+                      <strong>{RUN_STATUS_LABEL[run.status] ?? run.status}</strong>
+                      {run.summary && <p className="muted small" style={{ margin: "2px 0 0" }}>{run.summary}</p>}
+                    </div>
+                  ))}
+                </div>
+              )}
               </div>
             );
           })}

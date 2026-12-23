@@ -42,6 +42,7 @@ fn system_info() -> computer::types::SystemInfo {
 // NEXUS WINDOW COMMANDS & OS EXECUTION
 // ============================================================
 
+mod backend_launcher;
 mod commands;
 pub mod emergency_stop;
 
@@ -55,6 +56,7 @@ pub fn run() {
     tauri::Builder::default()
 
         .setup(|app| {
+            backend_launcher::start_if_needed();
             emergency_stop::start_hook(app.handle().clone());
             if let Some(widget_window) = app.get_webview_window("nexus-widget") {
                 widget_window.hide()?;
@@ -162,6 +164,7 @@ pub fn run() {
                     let _ = widget.hide();
                 }
                 let _ = emergency_stop::release_inputs();
+                backend_launcher::stop_if_started_here();
             }
         });
 }

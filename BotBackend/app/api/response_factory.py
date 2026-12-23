@@ -180,7 +180,7 @@ class ResponseHandler:
                     name="viewport"
                     content="width=device-width, initial-scale=1.0"
                 >
-                <title>{escape(settings.ASSISTANT_NAME)} Chatbot</title>
+                <title>{escape(settings.brand_line)}</title>
               </head>
 
               <body style="

@@ -145,6 +145,28 @@ def _controls(hwnd: int) -> list[dict[str, Any]]:
         comtypes.CoUninitialize()
 
 
+# Models ask for a box by what it does ("text input box for typing a message"), not by its name ("Prompt").
+# Such a request also matches every control you can type into.
+_TYPING_KINDS = frozenset({"Edit", "ComboBox"})
+_TYPING_WORDS_RE = re.compile(
+    r"\b(input|text ?box|text ?field|message box|chat box|prompt box|search box|composer|typ(e|ing)|write|likh)", re.I,
+)
+
+
+# A terminal box runs whatever is typed into it as a command. Live, ULTRON took the Claude app's
+# "Terminal input" box for its chat box; it may only match when the request itself names a terminal.
+_COMMAND_BOX_RE = re.compile(r"terminal|console|powershell|command prompt|\bcmd\b|shell", re.I)
+
+
+def _find_score(item: dict[str, Any], find: str) -> float:
+    score = match_score(item["name"], find)
+    if item["kind"] in _TYPING_KINDS and _TYPING_WORDS_RE.search(find):
+        if _COMMAND_BOX_RE.search(item["name"]) and not _COMMAND_BOX_RE.search(find):
+            return min(score, 0.3)
+        score = max(score, 0.9)
+    return score
+
+
 def choose_items(items: list[dict[str, Any]], find: str = "", limit: int = MAX_ITEMS) -> list[dict[str, Any]]:
     """Best matches first when looking for something, otherwise an even picture of the window."""
     seen: set[tuple[str, int, int]] = set()
@@ -155,7 +177,7 @@ def choose_items(items: list[dict[str, Any]], find: str = "", limit: int = MAX_I
             seen.add(key)
             unique.append(item)
     if find:
-        scored = [(match_score(i["name"], find), i) for i in unique]
+        scored = [(_find_score(i, find), i) for i in unique]
         # A real control beats plain text with the same words.
         hits = sorted((s for s in scored if s[0] > 0), key=lambda s: (-s[0], s[1]["kind"] == "text"))
         return [i for _, i in hits[:12]]
@@ -270,7 +292,7 @@ def read_window(target_app: str = "", find: str = "", with_image: bool = False) 
         items = _controls(int(binding.hwnd)) if binding else []
     except Exception as exc:
         logger.info("screen.read: controls unavailable: %s", type(exc).__name__)
-    if not (find and any(match_score(i["name"], find) >= 0.9 for i in items)):
+    if not (find and any(_find_score(i, find) >= 0.9 for i in items)):
         try:
             screen_w = int(ctypes.windll.user32.GetSystemMetrics(0) or shot["width"])
             items += _ocr(str(shot["image_base64"]), screen_w)
@@ -283,8 +305,12 @@ def read_window(target_app: str = "", find: str = "", with_image: bool = False) 
     ]
     head = f"Window: {shot.get('target_title')}\n"
     if find and not chosen:
-        head += f"'{find}' is not visible in this window. Scroll or open the right page, then read again."
-    elif find and match_score(chosen[0]["name"], find) < 0.95:
+        # Show what IS there, so the next step picks a real element instead of scrolling blind.
+        head += f"'{find}' is not visible in this window. What the window shows:\n"
+        lines = [
+            f"{i['kind']} \"{i['name']}\" at ({i['x']},{i['y']})" for i in choose_items(items)[:30]
+        ]
+    elif find and _find_score(chosen[0], find) < 0.9:
         head += f"No exact '{find}' here. The closest names are only similar, they may be something else:\n"
     out: dict[str, Any] = {
         "ok": bool(items), "verified": bool(items), "found": bool(chosen), "summary": head + "\n".join(lines),

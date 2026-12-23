@@ -19,6 +19,7 @@ from app.services.mcp_manager import MCPManager, MCPServerConfig, get_mcp_manage
 from app.services.mcp_oauth import (
     _token_help_for,
     complete_oauth_callback,
+    remember_sign_in,
     discover_and_start_oauth,
 )
 
@@ -390,6 +391,7 @@ async def mcp_oauth_callback(
         cfg.headers = updated_headers
         cfg.enabled = True
         manager.save_servers(list(manager._servers.values()))
+        remember_sign_in(server_id, tok)  # lets ULTRON renew the token itself later
         status_res = await manager.connect_server(server_id)
         safe_name = html.escape(tok.get("server_name") or server_id)
         connected_flag = "true" if status_res.connected else "false"

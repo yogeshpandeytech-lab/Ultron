@@ -140,6 +140,7 @@ export function Inbox() {
           {pendingDrafts.map((d) => (
             <div
               key={d.id}
+              id={`draft-${d.id}`}
               style={{
                 padding: "12px",
                 borderRadius: "10px",
@@ -179,6 +180,7 @@ export function Inbox() {
             {notifications.map((n) => (
               <div
                 key={n.id}
+                id={`notif-${n.id}`}
                 style={{
                   display: "flex",
                   justifyContent: "space-between",

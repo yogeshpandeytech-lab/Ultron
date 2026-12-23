@@ -20,7 +20,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     PROJECT_NAME: str = "Ultron Backend"
-    ASSISTANT_NAME: str = "Ultron"
+    # The ONE place for names shown to people. Change them in Settings > Environment > General
+    # (ASSISTANT_NAME, OWNER_FULL_NAME); emails, message signatures, page titles all read brand_line.
+    ASSISTANT_NAME: str = "ULTRON"
     APP_DIR: Path = Path(__file__).resolve().parent
     ENVIRONMENT: str = "development"
     DEBUG: bool = True
@@ -97,6 +99,13 @@ class Settings(BaseSettings):
     MSSQL_DRIVER: str = "ODBC Driver 17 for SQL Server"
 
     @property
+    def brand_line(self) -> str:
+        """"ULTRON — Assistant of Yogesh Pandey": the name shown in emails and page titles."""
+        assistant = (self.ASSISTANT_NAME or "ULTRON").strip()
+        owner = (self.OWNER_FULL_NAME or "").strip()
+        return f"{assistant} — Assistant of {owner}" if owner else assistant
+
+    @property
     def MSSQL_DATABASE_URL(self) -> str:
         # SQL auth when credentials are provided, otherwise Windows auth
         # (required for LocalDB such as "(localdb)\\MSSQLLocalDB").
@@ -133,6 +142,8 @@ class Settings(BaseSettings):
     # Small models used for Hinglish->English translation (comma separated), tried before the main chain.
     TRANSLATION_GROQ_MODELS: str = "openai/gpt-oss-20b,qwen/qwen3.8-27b"
     GEMINI_API_KEY: str = ""
+    # Name ULTRON gives when it messages someone for the owner ("ULTRON, <name> ka assistant"): services/on_behalf.py
+    OWNER_FULL_NAME: str = "Yogesh Pandey"
     GEMINI_MODEL: str = "gemini-3-flash-preview"
     GEMINI_CACHE_TTL_SECONDS: int = 3600
     OPENAI_API_KEY: str = ""
@@ -264,7 +275,8 @@ class Settings(BaseSettings):
     CLAUDE_ALLOWED_DIRS: str = ""
     CLAUDE_MAX_TURNS: int = 15
     # Most steps one ReAct task may take (opening apps, typing, searching, sending...).
-    REACT_MAX_STEPS: int = 14
+    # Steps one task may take. Messaging 3-4 people takes ~6 steps each; 14 ran out mid-way (22 Dec).
+    REACT_MAX_STEPS: int = 30
     # When a task gets stuck, search the web for how-to steps (sends the task text, minus emails/phones, to the search provider).
     REACT_WEB_HELP: bool = True
     CLAUDE_TIMEOUT_SECONDS: int = 900
@@ -281,7 +293,7 @@ class Settings(BaseSettings):
     ELEVENLABS_API_KEY: str = ""
     ELEVENLABS_STT_MODEL: str = "scribe_v1"
     ELEVENLABS_TTS_MODEL: str = "eleven_multilingual_v2"
-    ELEVENLABS_VOICE_ID: str = "21m00Tcm4TlvDq8ikWAM"
+    ELEVENLABS_VOICE_ID: str = "pNInz6obpgDQGcFmaJgB"  # "Adam", male
     DASHSCOPE_API_KEY: str = ""
     QWEN_ASR_BASE_URL: str = ""
     QWEN_ASR_MODEL: str = "Qwen/Qwen3-ASR-1.7B"
@@ -291,15 +303,15 @@ class Settings(BaseSettings):
     FISH_SPEECH_BASE_URL: str = ""
     PARAKEET_BASE_URL: str = ""
     GEMINI_TTS_MODEL: str = "gemini-2.5-flash-preview-tts"
-    GEMINI_TTS_VOICE: str = "Kore"
+    GEMINI_TTS_VOICE: str = "Charon"  # male
     FREE_LLM_MODELS_BASE_URL: str = "http://127.0.0.1:31415/v1"
     FREE_LLM_MODELS_API_KEY: str = ""
     FREE_LLM_MODELS_MODEL: str = "auto"
     VOICE_STT_MODEL: str = "small"
     VOICE_STT_DEVICE: str = "cpu"
     VOICE_STT_COMPUTE_TYPE: str = "int8"
-    VOICE_TTS_ENGLISH_VOICE: str = "af_heart"
-    VOICE_TTS_HINDI_VOICE: str = "hf_alpha"
+    VOICE_TTS_ENGLISH_VOICE: str = "am_michael"  # male voice (owner's choice)
+    VOICE_TTS_HINDI_VOICE: str = "hm_omega"
     MAX_AUDIO_SIZE_IN_MB: int = 25 
     CHAT_MESSAGE_LIMIT :int = 50
     CHAT_MESSAGE_WINDOW_SECONDS:int = 60

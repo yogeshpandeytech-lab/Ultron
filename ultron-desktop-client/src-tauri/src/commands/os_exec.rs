@@ -495,6 +495,66 @@ pub fn control_volume(action: String, level: Option<u32>) -> Result<String, Stri
     }
 }
 
+/// A command that waits for input or never ends would otherwise block the task forever.
+const SHELL_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Runs one PowerShell command with no console window and a time limit.
+/// Returns (exited with success, stdout, stderr); past the limit the command is stopped and an error returned.
+fn run_powershell_with_limit(
+    command: &str,
+    limit: std::time::Duration,
+) -> Result<(bool, String, String), String> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", command])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("PowerShell execution failed: {}", e))?;
+
+    // Read both pipes in threads: a full pipe would otherwise stop the command from finishing.
+    let mut out_pipe = child.stdout.take().ok_or("PowerShell output was not available")?;
+    let mut err_pipe = child.stderr.take().ok_or("PowerShell output was not available")?;
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = out_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = err_pipe.read_to_end(&mut buf);
+        buf
+    });
+
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() >= limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "Command stopped: it was still running after {} seconds (it may be waiting for input).",
+                    limit.as_secs()
+                ));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(e) => return Err(format!("PowerShell execution failed: {}", e)),
+        }
+    };
+    let stdout = String::from_utf8_lossy(&out_reader.join().unwrap_or_default()).to_string();
+    let stderr = String::from_utf8_lossy(&err_reader.join().unwrap_or_default()).to_string();
+    Ok((status.success(), stdout, stderr))
+}
+
 #[tauri::command(async)]
 pub fn safe_shell_exec(command: String) -> Result<String, String> {
     let lower = command.to_lowercase();
@@ -504,15 +564,9 @@ pub fn safe_shell_exec(command: String) -> Result<String, String> {
         }
     }
 
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &command])
-        .output()
-        .map_err(|e| format!("PowerShell execution failed: {}", e))?;
+    let (success, stdout, stderr) = run_powershell_with_limit(&command, SHELL_TIME_LIMIT)?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
-    if !output.status.success() && stdout.is_empty() {
+    if !success && stdout.is_empty() {
         return Err(format!("Execution failed: {}", stderr.trim()));
     }
 

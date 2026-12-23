@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import logging
 import re
 import secrets
@@ -278,4 +279,81 @@ async def complete_oauth_callback(*, code: str, state: str) -> dict[str, Any]:
         "server_name": pending["server_name"],
         "access_token": access_token,
         "token_type": str(tok_json.get("token_type") or "Bearer"),
+        # Kept so the token can be renewed without the owner signing in again (refresh_sign_in_if_due).
+        "refresh_token": str(tok_json.get("refresh_token") or ""),
+        "expires_in": tok_json.get("expires_in"),
+        "token_endpoint": pending["token_endpoint"],
+        "client_id": pending["client_id"],
+        "client_secret": pending.get("client_secret") or "",
     }
+
+
+# --- Renewing a sign-in --------------------------------------------------------------------------
+# After sign-in the plugin's Authorization header holds "${MCP_<ID>_AUTHORIZATION}" (the token, in
+# the secret store). Next to it the store keeps "MCP_<ID>_OAUTH": what is needed to renew the token.
+
+RENEW_BEFORE_SECONDS = 300  # renew when less than 5 minutes are left
+
+
+def _sign_in_record_name(server_id: str) -> str:
+    from app.services.mcp_manager import _dotenv_name
+
+    return _dotenv_name(server_id, "OAUTH", header=True)
+
+
+def _expires_at(expires_in: Any) -> float:
+    try:
+        return time.time() + float(expires_in) if expires_in else 0.0  # 0 = the server did not say
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def remember_sign_in(server_id: str, tok: dict[str, Any]) -> None:
+    """Save how to renew this sign-in. Nothing to save when the server gave no refresh token."""
+    if not tok.get("refresh_token"):
+        return
+    from app.services.mcp_manager import _write_plugin_secrets
+
+    record = {
+        "refresh_token": tok["refresh_token"],
+        "token_endpoint": tok["token_endpoint"],
+        "client_id": tok["client_id"],
+        "client_secret": tok.get("client_secret") or "",
+        "expires_at": _expires_at(tok.get("expires_in")),
+    }
+    _write_plugin_secrets({_sign_in_record_name(server_id): json.dumps(record)})
+
+
+async def refresh_sign_in_if_due(cfg: Any, *, force: bool = False) -> bool:
+    """Renew the plugin's token when it runs out within RENEW_BEFORE_SECONDS (or when forced).
+
+    Returns True when a new token was saved. A server that gave no expiry time is renewed only on force."""
+    import os
+
+    from app.services.mcp_manager import _ENV_REF, _write_plugin_secrets
+
+    raw = os.environ.get(_sign_in_record_name(cfg.id), "")
+    if not raw:
+        return False
+    record = json.loads(raw)
+    expires_at = float(record.get("expires_at") or 0)
+    if not force and (not expires_at or expires_at - time.time() > RENEW_BEFORE_SECONDS):
+        return False
+    ref = _ENV_REF.match(str((cfg.headers or {}).get("Authorization") or "").strip())
+    if not ref:
+        return False
+    form = {"grant_type": "refresh_token", "refresh_token": record["refresh_token"], "client_id": record["client_id"]}
+    if record.get("client_secret"):
+        form["client_secret"] = record["client_secret"]
+    async with httpx.AsyncClient(timeout=12.0) as client:
+        resp = await client.post(record["token_endpoint"], data=form, headers={"Accept": "application/json"})
+        resp.raise_for_status()
+        tok_json = resp.json()
+    access_token = str(tok_json.get("access_token") or "").strip()
+    if not access_token:
+        raise ValueError("The token endpoint gave no access_token on renewal.")
+    record["refresh_token"] = str(tok_json.get("refresh_token") or record["refresh_token"])  # some servers rotate it
+    record["expires_at"] = _expires_at(tok_json.get("expires_in"))
+    _write_plugin_secrets({ref.group(1): f"Bearer {access_token}", _sign_in_record_name(cfg.id): json.dumps(record)})
+    logger.info("Renewed the sign-in token for plugin %s", cfg.id)
+    return True

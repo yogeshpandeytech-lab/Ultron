@@ -106,3 +106,23 @@ def test_ui_step_is_known_everywhere_and_chat_send_needs_a_yes():
     assert _sends_chat_message("ui.step", {"target_app": "teams", "name": "Send (Ctrl+Enter)"})
     assert not _sends_chat_message("ui.step", {"target_app": "teams", "do": "type", "name": "Type a message", "value": "hi"})
     assert not _sends_chat_message("ui.step", {"target_app": "notepad", "name": "Send"})
+
+
+def test_whatsapp_web_in_chrome_counts_as_a_chat_app():
+    goal = 'WhatsApp kholo, "Vishal Tara Bua" chat mein jao aur yeh message bhejo'
+    # 22 Dec: Enter in WhatsApp Web (chrome.exe) sent the message without asking.
+    assert _sends_chat_message("input.key_press", {"key": "Enter"}, "chrome.exe", goal)
+    assert _sends_chat_message("input.type_text", {"text": "line 1\nline 2"}, "chrome.exe", goal)
+    # A browser alone is not a chat: Enter in a search box stays free.
+    assert not _sends_chat_message("input.key_press", {"key": "Enter"}, "chrome.exe", "youtube pe kesariya chalao")
+
+
+def test_enter_in_whatsapp_web_asks_even_when_the_goal_names_no_app(monkeypatch):
+    from app.nexus.application import orchestrator
+
+    monkeypatch.setattr(orchestrator, "_chat_target_title", lambda action, params: "(4) WhatsApp - Google Chrome")
+    params = {"target_app": "chrome", "text": "good evening", "press_enter": True}
+    assert orchestrator._sends_chat_message("background.type", params, "chrome.exe", "ab unko bhej dena")
+    assert orchestrator._sends_chat_message("input.key_press", {"key": "Enter"}, "chrome.exe", "bhej dena")
+    monkeypatch.setattr(orchestrator, "_chat_target_title", lambda action, params: "Google Search - Google Chrome")
+    assert not orchestrator._sends_chat_message("background.type", params, "chrome.exe", "search karo")

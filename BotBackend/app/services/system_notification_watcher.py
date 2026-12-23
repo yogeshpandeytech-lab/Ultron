@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 
 from app.communication.websocket_manager import websocket_manager
 from app.core.sanitizer import mask_secrets
+from app.services.notification_source import parse_source, service_for
 
 logger = logging.getLogger(__name__)
 
@@ -110,12 +111,19 @@ def _read_new_notifications(since_id: int) -> tuple[int, list[dict]]:
             raw_title, raw_body = parsed
             clean_title, _ = mask_secrets(raw_title)
             clean_body, _ = mask_secrets(raw_body)
+            payload_text = payload.decode("utf-8", errors="ignore") if isinstance(payload, (bytes, bytearray)) else str(payload)
+            source = parse_source(primary_id, payload_text)
+            # A website notification (Chrome showing web.whatsapp.com) is named after the site's service,
+            # so it is treated as a WhatsApp message and gets a reply draft. The browser stays in `source`.
+            site_service = service_for(source["site"]) if source.get("site") else None
             items.append({
                 "id": int(row_id),
-                "app": _friendly_app_name(primary_id),
+                "app": site_service["name"] if site_service else _friendly_app_name(primary_id),
                 "title": clean_title[:160],
                 "body": clean_body[:400],
                 "timestamp": int(time.time()),
+                # Where it came from (app, browser profile, site), so a reply goes back to the same place.
+                "source": source,
             })
         return max_id, items
     except Exception as exc:
@@ -131,6 +139,12 @@ def _active_controller_connections() -> list:
         for conn in list(websocket_manager._connections.values())
         if conn.is_authenticated_device and conn.device_role == "controller"
     ]
+
+
+def _gmail_is_watched() -> bool:
+    from app.services.google_account import status
+
+    return status()["connected"]
 
 
 async def watch_system_notifications(poll_interval: float = 3.0) -> None:
@@ -153,6 +167,8 @@ async def watch_system_notifications(poll_interval: float = 3.0) -> None:
                     if conn.user_id
                 }
                 for item in items:
+                    if item.get("app") == "Gmail" and _gmail_is_watched():
+                        continue  # gmail_watcher.py brings this mail in, with its Gmail id for replying
                     record_notification(item)
                     draft = await create_draft_if_important(item)
                     line = laptop_watch.on_notification(item, draft)

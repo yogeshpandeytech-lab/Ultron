@@ -8,6 +8,30 @@ from app.nexus.domain.enums import NexusRisk
 from .registry import NexusCommandRegistry
 
 
+
+# Apps with both a desktop program and a website. Keys are lower-case names the owner may say.
+WEB_VERSIONS: dict[str, str] = {
+    "whatsapp": "https://web.whatsapp.com",
+    "chatgpt": "https://chatgpt.com",
+    "telegram": "https://web.telegram.org",
+    "spotify": "https://open.spotify.com",
+    "teams": "https://teams.microsoft.com",
+    "microsoft teams": "https://teams.microsoft.com",
+    "slack": "https://app.slack.com",
+    "discord": "https://discord.com/app",
+    "notion": "https://www.notion.so",
+    "outlook": "https://outlook.office.com",
+    "zoom": "https://app.zoom.us",
+    "skype": "https://web.skype.com",
+}
+
+
+def web_version_of(app_name: str) -> str:
+    """The website of an app that also has a desktop program, or "" for desktop-only apps."""
+    name = (app_name or "").strip().lower().removesuffix(".exe")
+    return WEB_VERSIONS.get(name, "")
+
+
 class NexusPolicyError(ValueError):
     pass
 
@@ -58,10 +82,22 @@ ACTION_POLICY_TIERS: dict[str, tuple[NexusRisk, bool, bool]] = {
     "browser.navigate": (NexusRisk.SAFE, False, False),
     "browser.ax_snapshot": (NexusRisk.SAFE, False, False),
     "browser.click_node": (NexusRisk.SAFE, False, False),
+    # Google (services/google_tools.py): reading is safe; sending and changing need approval.
+    "connector.gmail.search": (NexusRisk.SAFE, False, False),
+    "connector.gmail.read": (NexusRisk.SAFE, False, False),
+    "connector.gmail.draft": (NexusRisk.SAFE, False, False),
+    "connector.gmail.send": (NexusRisk.SENSITIVE, True, False),
     "connector.gcalendar.events": (NexusRisk.SAFE, False, False),
     "connector.gcalendar.create": (NexusRisk.SENSITIVE, True, False),
-    "connector.gmail.search": (NexusRisk.SAFE, False, False),
-    "connector.google.sync": (NexusRisk.SAFE, False, False),
+    "connector.drive.search": (NexusRisk.SAFE, False, False),
+    "connector.docs.read": (NexusRisk.SAFE, False, False),
+    "connector.sheets.read": (NexusRisk.SAFE, False, False),
+    "connector.contacts.search": (NexusRisk.SAFE, False, False),
+    "connector.tasks.list": (NexusRisk.SAFE, False, False),
+    "connector.tasks.add": (NexusRisk.SENSITIVE, True, False),
+    "connector.google.find_api": (NexusRisk.SAFE, False, False),
+    "connector.google.read": (NexusRisk.SAFE, False, False),
+    "connector.google.change": (NexusRisk.SENSITIVE, True, False),
     "email.send": (NexusRisk.SENSITIVE, True, False),
     "contacts.lookup": (NexusRisk.SAFE, False, False),
     "contacts.send_greeting": (NexusRisk.SENSITIVE, True, False),
@@ -188,6 +224,12 @@ class NexusPolicyService:
                 raise NexusPolicyError(
                     "Application name is too long"
                 )
+
+            # Apps that also run in a browser: the desktop opens the installed app first and this
+            # website only when the app is not installed (owner's rule: desktop first, then web).
+            web = web_version_of(params["app"])
+            if web and not params.get("web_url"):
+                params["web_url"] = web
 
         # ====================================================
         # APP CLOSE

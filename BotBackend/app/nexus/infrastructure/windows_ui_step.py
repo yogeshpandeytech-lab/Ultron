@@ -208,6 +208,14 @@ def _press(win: _Window, control: _Control, do: str) -> str | None:
             # A press that opens a dialog can time out although it landed: never press twice, let the check decide.
             logger.info("ui.step press did not return cleanly: %s", type(exc).__name__)
         return verbs[pattern_id].lower()
+    if do == "click" and win.pattern(control.el, _VALUE) is not None:
+        # A text box (e.g. WhatsApp Web's "Search or start a new chat") has nothing to press: clicking it only
+        # puts the cursor in it, which SetFocus does without moving the mouse.
+        try:
+            control.el.SetFocus()
+            return "focus"
+        except Exception as exc:
+            logger.info("ui.step could not focus the box: %s", type(exc).__name__)
     return None
 
 
@@ -256,6 +264,8 @@ def _run(req: dict[str, Any]) -> dict[str, Any]:
         if do in ("check", "uncheck"):
             state = win.pattern(control.el, _TOGGLE).CurrentToggleState
             return state == (1 if do == "check" else 0), f"The switch did not end up {do}ed."
+        if how == "focus" and not (expect or expect_gone):
+            return bool(control.el.CurrentHasKeyboardFocus), "The box did not get the cursor."
         if how == "select" and not (expect or expect_gone):
             return bool(win.pattern(control.el, _SELECT).CurrentIsSelected), "The item did not become selected."
         return (True, "") if do == "wait" else (None, "")

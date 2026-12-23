@@ -67,7 +67,8 @@ async def forgot_password(
         from urllib.parse import quote
 
         reset_url = f"{settings.PASSWORD_RESET_URL}?token={quote(token)}"
-        logger.info("Password reset requested for %s: %s", payload.email, reset_url)
+        # Never log the link or the address: the token in it resets the password.
+        logger.info("Password reset link created and queued for email")
         if settings.DEBUG:
             response_data["debug_reset_url"] = reset_url
 
@@ -98,6 +99,8 @@ async def reset_password(
 
 
 @router.post("/change-password", response_model=ChangePasswordResponse)
+# Same as /change-password (the desktop app uses that one); this name is kept because the older
+# ChatBot admin and client web apps (Desktop\ChatBoT) still call it.
 @router.post("/ChangePasswordByOldPassword", response_model=ChangePasswordResponse)
 async def change_password(
     payload: ChangePasswordRequest,
@@ -132,6 +135,8 @@ async def change_password(
     )
 
 
+# OTP password reset: GetOtpOnEmail -> VerifyOtp -> UpdatePassword. The desktop app resets passwords with
+# /forgot-password + /reset-password instead; these three stay for the older ChatBot web apps.
 @router.post("/GetOtpOnEmail")
 @router.post("/admin/GetOtpOnEmail")
 async def get_otp_on_email(
@@ -144,7 +149,7 @@ async def get_otp_on_email(
     if not target_email:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Email is required")
     otp = await svc.create_email_otp(email=target_email)
-    logger.info("Verification OTP for %s: %s", target_email, otp)
+    logger.info("Verification code created and queued for email")  # never log the code or the address
     background_tasks.add_task(
         email_service.send_template_safe,
         to=target_email,

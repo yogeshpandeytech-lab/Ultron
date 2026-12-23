@@ -202,6 +202,19 @@ class WebSocketManager:
     async def send_bytes(self, connection: Connection, payload: bytes) -> None:
         await connection.socket.send_bytes(payload)
 
+    async def send_bytes_to_user(self, user_id: str, payload: bytes, *, channel: str = "nexus") -> None:
+        """Audio etc. to every open connection of this user on this channel."""
+        for connection in tuple(self._connections.values()):
+            if connection.user_id == user_id and connection.channel == channel:
+                try:
+                    await self.send_bytes(connection, payload)
+                except Exception as exc:
+                    logger.warning("Failed to send bytes to user %s: %s", user_id, exc)
+
+    def connected_user_ids(self, *, channel: str = "nexus") -> list[str]:
+        """Users that have at least one open connection on this channel (their app is open)."""
+        return sorted({c.user_id for c in self._connections.values() if c.channel == channel and c.user_id})
+
     async def send_to_user(
         self,
         user_id: str,

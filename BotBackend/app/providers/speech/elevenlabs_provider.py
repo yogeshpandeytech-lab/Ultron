@@ -41,7 +41,7 @@ class ElevenLabsProvider:
         self.api_key = api_key or getattr(settings, "ELEVENLABS_API_KEY", "") or ""
         self.tts_model = tts_model or getattr(settings, "ELEVENLABS_TTS_MODEL", "eleven_multilingual_v2")
         self.stt_model = stt_model or getattr(settings, "ELEVENLABS_STT_MODEL", "scribe_v1")
-        self.voice_id = voice_id or getattr(settings, "ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM")
+        self.voice_id = voice_id or getattr(settings, "ELEVENLABS_VOICE_ID", "pNInz6obpgDQGcFmaJgB")
         self.timeout = float(timeout or 30.0)
 
     def _require_key(self) -> str:

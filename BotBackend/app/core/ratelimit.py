@@ -4,6 +4,7 @@ Used by: global IP middleware, per-endpoint limiter (app.api.deps.rate_limit),
 auth brute-force guards, chat quota (existing)."""
 import ipaddress
 import logging
+import time
 
 from starlette.requests import Request
 
@@ -12,6 +13,24 @@ from app.core.redis_client import get_redis
 from app.core.exceptions  import RateLimitedError
 
 logger = logging.getLogger(__name__)
+
+
+# Fallback counters used only while Redis is down: key -> (window start, count). One process only.
+_memory_windows: dict[str, tuple[float, int]] = {}
+_MEMORY_MAX_KEYS = 10_000
+
+
+def _count_in_memory(key: str, window_seconds: int) -> int:
+    now = time.monotonic()
+    started, count = _memory_windows.get(key, (now, 0))
+    if now - started >= window_seconds:
+        started, count = now, 0
+    if len(_memory_windows) >= _MEMORY_MAX_KEYS and key not in _memory_windows:
+        # Drop finished windows so the table cannot grow without end.
+        for old in [k for k, (s, _) in _memory_windows.items() if now - s >= window_seconds]:
+            _memory_windows.pop(old, None)
+    _memory_windows[key] = (started, count + 1)
+    return count + 1
 
 
 async def check_rate_limit(
@@ -35,16 +54,14 @@ async def check_rate_limit(
         ttl = await redis.ttl(key)
         if ttl < 0:
             await redis.expire(key, window_seconds)
-    except Exception as exc:
-        # Redis itself is down — FAIL OPEN (allow the request) rather than
-        # blocking all traffic because the rate-limiter's backing store died.
-        # This is a deliberate availability-over-strictness tradeoff.
-        logger.error(
-            "Rate limiter backend unavailable — failing open (request allowed)",
+    except Exception:
+        # Redis is down: count in this process instead. Requests still work, but a flood is still
+        # stopped (before, every request was allowed while Redis was down).
+        current = _count_in_memory(key, window_seconds)
+        logger.warning(
+            "Rate limiter: Redis unavailable, counting in memory for now",
             extra={"key": key, **ctx},
-            exc_info=True,
         )
-        return
     logger.debug("check_rate_limit: key=%s, current=%s, limit=%s, window_seconds=%s", key, current, limit, window_seconds)
     if current > limit:
         logger.warning(

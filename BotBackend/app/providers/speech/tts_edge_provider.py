@@ -21,9 +21,9 @@ class EdgeTTSProvider:
     - Hindi: 'hi-IN-SwaraNeural' or 'hi-IN-MadhurNeural'
     """
 
-    ENGLISH_VOICE = "en-US-JennyNeural"
-    HINDI_VOICE = "hi-IN-SwaraNeural"
-    HINGLISH_VOICE = "en-IN-NeerjaNeural"
+    ENGLISH_VOICE = "en-US-GuyNeural"  # ULTRON speaks with a male voice (owner's choice)
+    HINDI_VOICE = "hi-IN-MadhurNeural"
+    HINGLISH_VOICE = "en-IN-PrabhatNeural"
 
     def __init__(self, fallback_provider: Any = None, voice: str | None = None) -> None:
         self.fallback_provider = fallback_provider

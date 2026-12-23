@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import re
 import logging
 from pathlib import Path
 from typing import Any
@@ -75,6 +76,10 @@ def _format_entry_name(entry: ModelChainEntry) -> str:
     if entry.model and entry.model != entry.provider:
         return f"{entry.provider}/{entry.model}"
     return entry.provider
+
+
+_ARABIC_SCRIPT = re.compile(r"[\u0600-\u06FF]")
+_HINDI_LOOKALIKES = {"urdu", "ur", "punjabi", "pa", "arabic", "ar", "persian", "fa", "sindhi", "sd"}
 
 
 class FastHybridSTTProvider:
@@ -326,7 +331,17 @@ class FastHybridSTTProvider:
         if not text:
             raise NoSpeechDetectedError("No speech detected.")
 
-        language = getattr(transcription, "language", "en")
+        language = str(getattr(transcription, "language", "en") or "en")
+        if _ARABIC_SCRIPT.search(text) or language.lower() in _HINDI_LOOKALIKES:
+            # Spoken Hindi often comes back as Urdu script (23 Dec, 08:17: a volume order in Urdu letters, which no
+            # model could act on). Hindi and Urdu sound the same: ask again in Hindi.
+            buffer.seek(0)
+            again = client.audio.transcriptions.create(
+                file=buffer, model=model, response_format="verbose_json", prompt=_STT_HINT,
+                temperature=0.0, language="hi",
+            )
+            text = (getattr(again, "text", "") or "").strip() or text
+            language = "hi"
         return {
             "transcript": text,
             "language": language,

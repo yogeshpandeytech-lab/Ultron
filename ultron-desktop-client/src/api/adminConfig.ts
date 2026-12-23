@@ -630,7 +630,7 @@ const CURATED_PROVIDER_MODELS: Record<string, Partial<Record<ModelPipelineKey, s
     tts: ["kokoro-82m"],
   },
   edge_tts: {
-    tts: ["en-US-JennyNeural", "hi-IN-SwaraNeural", "en-IN-NeerjaNeural", "en-US-GuyNeural", "en-GB-SoniaNeural"],
+    tts: ["en-IN-PrabhatNeural", "hi-IN-MadhurNeural", "en-US-JennyNeural", "hi-IN-SwaraNeural", "en-IN-NeerjaNeural", "en-US-GuyNeural", "en-GB-SoniaNeural"],
   },
   bge_m3: {
     embeddings: ["BAAI/bge-m3"],

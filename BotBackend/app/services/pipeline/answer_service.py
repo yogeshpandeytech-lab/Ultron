@@ -22,6 +22,17 @@ NEUTRAL_VALIDATOR_FALLBACKS: dict[str, str] = {
 }
 
 
+
+NO_ANSWER_TEXT = "I could not find an answer to that in my documents. Try asking it as a task, or rephrase it."
+
+# This path only answers from documents; it never runs anything. Seeing approval cards in the chat history, the model
+# sometimes copied one ("Action 'app.launch' requires operator confirmation") although no step existed.
+_FAKE_APPROVAL_RE = re.compile(r"requires operator confirmation|confirm karne par hi chalega|Aage badhne ki permission", re.I)
+NOT_RUN_TEXT = (
+    "Yeh kaam shuru nahi hua: maine ise sawaal samjha, kaam nahi. Ise seedha kaam ki tarah boliye, "
+    "jaise \"Claude app kholo aur ...\"."
+)
+
 class AnswerService:
     """Owns final answer generation: builds the prompt, calls the orchestrator,
     and parses the structured JSON response (query answer + optional lead data)."""
@@ -63,8 +74,16 @@ class AnswerService:
 
         parsed = self._parse_response(response.text)
         answer = parsed.get("query_response") if parsed else response.text
+        if not str(answer or "").strip():
+            # The model returned JSON with an empty reply. Say so plainly, so the chat turn can still be saved
+            # (the database needs a message) and the owner sees an honest answer, not a blank one.
+            logger.warning("Answer model returned an empty reply")
+            answer = NO_ANSWER_TEXT
+        elif _FAKE_APPROVAL_RE.search(str(answer)):
+            logger.warning("Answer model invented an approval request; replaced with an honest reply")
+            answer = NOT_RUN_TEXT
 
-        if answer:
+        if answer not in (NO_ANSWER_TEXT, NOT_RUN_TEXT):
             valid, reason, _ = validate_persona_output(answer)
             if not valid:
                 logger.warning("Persona output validation failed (%s); regenerating once at roast 0", reason)
@@ -140,5 +159,5 @@ class AnswerService:
         except json.JSONDecodeError:
             recovered = extract_json_object(cleaned)
             if recovered is None:
-                logger.warning(f"Failed to parse JSON from LLM response: {cleaned[:200]}")
+                logger.warning("Model answer was not JSON (length=%d); used as plain text", len(cleaned))  # never the text
             return recovered

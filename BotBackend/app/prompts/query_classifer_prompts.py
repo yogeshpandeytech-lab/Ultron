@@ -14,7 +14,7 @@ class PromptFactory:
     @classmethod
     def get_prompt(cls, category: str, **kwargs) -> str:
         match category:
-            case "intent_detection": return cls.intent_detection()
+            case "intent_detection": return cls.intent_detection(kwargs.get("tools_summary", ""))
             case "anger": return cls.anger()
             case _: return cls.default_prompt(category)
 
@@ -23,7 +23,14 @@ class PromptFactory:
     # ==========================================
 
     @classmethod
-    def intent_detection(cls) -> str:
+    def intent_detection(cls, tools_summary: str = "") -> str:
+        # The connected plugins change at run time, so they are listed here: a request one of them can do
+        # is a task even when the owner does not name the plugin ("meri GitHub repos dikhao").
+        tools_part = (
+            "--- Tools ULTRON can use right now (plugin: tools) ---\n" + tools_summary + "\n"
+            "If one of these tools can do the request, choose Desktop_Task.\n\n"
+            if tools_summary else ""
+        )
         return (
             cls.BASE_PERSONA +
             "Classify the user's CURRENT query into exactly one category, using chat history only as supporting context. "
@@ -40,6 +47,9 @@ class PromptFactory:
             "8. Business_related — technical architecture, code debugging, AI pipelines, software design, product specs.\n"
             "9. General_QA — general knowledge, programming, coding, math, writing, analysis, reasoning.\n\n"
 
+            "Reading, searching or sending email (Gmail, inbox), checking the calendar or meetings, and working "
+            "with the owner's files are Desktop_Task too: ULTRON has tools for them.\n\n"
+            + tools_part +
             "--- Strict Output Format ---\n"
             "Return ONLY a valid JSON object. No markdown code blocks, no preamble:\n"
             "{\n"

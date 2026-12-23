@@ -5,13 +5,13 @@ import asyncio
 import logging
 import os
 import shutil
-import subprocess
 from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
 
 from app.config import settings
+from app.core.detached import start_detached
 
 logger = logging.getLogger(__name__)
 
@@ -39,12 +39,7 @@ def start() -> bool:
     program = _program()
     if not program:
         return False
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    subprocess.Popen(
-        [program, "serve"],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        creationflags=flags,
-    )
+    start_detached([program, "serve"])
     return True
 
 

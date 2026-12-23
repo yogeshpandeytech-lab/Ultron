@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import json
 import asyncio
 import logging
+import os
 import re
 import time
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -28,7 +31,8 @@ from app.nexus.domain.segmented_plan import (
 from app.nexus.domain.workflow_memory import (
     WorkflowProcedure,
 )
-from app.nexus.application.spoken_status import note_step
+from app.nexus.application.spoken_status import note_step, phrase_for
+from app.nexus.application import prompt_budget
 from app.nexus.infrastructure import window_events
 from app.services.laptop_watch import expand_order
 from app.nexus.infrastructure.workflow_memory_store import WorkflowMemoryStore
@@ -56,7 +60,28 @@ from .ui_grounding import (
     resolve_target,
 )
 
+from app.services import live_memory, task_lessons
+
 logger = logging.getLogger(__name__)
+
+
+def _keep_goal(goal: str, instruction: str) -> str:
+    """The paused task plus the owner's guidance, so the guidance never makes ULTRON forget the task."""
+    goal, instruction = (goal or "").strip(), (instruction or "").strip()
+    if not instruction:
+        return goal
+    if not goal or goal.lower() in instruction.lower():
+        return instruction
+    return f"{goal}. Owner's guidance for this task: {instruction}"
+
+
+def _named_plugins_safe(text: str) -> dict[str, list[str]]:
+    try:
+        from app.services.mcp_manager import named_plugins
+
+        return named_plugins(text)
+    except Exception:
+        return {}
 
 RE_SENSITIVE_TITLES = re.compile(
     r"\b(?:1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|enpass|nordpass|keeper|passwords?|"
@@ -229,11 +254,72 @@ def _worth_learning(goal: str, history: list[dict[str, Any]]) -> bool:
 _CHAT_APPS = ("teams", "whatsapp", "slack", "telegram", "discord", "outlook", "signal", "messenger", "skype", "zoom")
 
 
-def _sends_chat_message(action_name: str, params: dict[str, Any], active_app: str = "") -> bool:
-    """True when a step would send text in a chat or mail app (typing + Enter, Enter, or a Send button)."""
+_BROWSERS = ("chrome", "msedge", "edge", "firefox", "brave", "opera")
+
+
+def _is_chat_app(app: str, goal: str = "") -> bool:
+    """A chat app, or a browser while the goal is about one (WhatsApp Web, Teams in Chrome...)."""
+    app = (app or "").lower()
+    if any(c in app for c in _CHAT_APPS):
+        return True
+    return any(b in app for b in _BROWSERS) and any(c in (goal or "").lower() for c in _CHAT_APPS)
+
+
+def _on_behalf_rule() -> str:
+    """Messages to other people say they come from ULTRON, the owner's assistant (services/on_behalf.py)."""
+    from app.services.on_behalf import rule_for_prompt
+
+    return rule_for_prompt()
+
+
+# Log lines keep what a developer needs (action, place, ok/error) but never what the owner typed or what the
+# screen showed: messages, names searched, mail text, screen text. (Owner's request, 22 Dec.)
+_PRIVATE_PARAMS = {"text", "value", "body", "message", "subject", "question", "query", "content", "to", "find", "name"}
+
+
+def _params_for_log(params: dict[str, Any]) -> str:
+    safe = {k: (f"<{len(str(v))} chars>" if k in _PRIVATE_PARAMS and v else v) for k, v in (params or {}).items()}
+    return mask_secrets(json.dumps(safe, default=str, ensure_ascii=False))[0][:200]
+
+
+def _output_for_log(output: Any) -> str:
+    if not isinstance(output, dict):
+        return f"<{len(str(output))} chars>"
+    keep = {k: output[k] for k in ("ok", "verified", "stage", "mode", "process", "how", "blocked") if k in output}
+    problem = output.get("error") or output.get("reason")
+    if problem:
+        keep["problem"] = mask_secrets(str(problem))[0][:120]
+    return str(keep)
+
+
+def _sign_chat_message(action_name: str, params: dict[str, Any], active_app: str = "", goal: str = "") -> dict[str, Any]:
+    """A message typed into a chat app ends with "— ULTRON (<owner> ka assistant)..." (services/on_behalf.py).
+    Name searches (short text) are left alone."""
+    from app.services.on_behalf import looks_like_message, sign_one_line
+
+    key = {"background.type": "text", "input.type_text": "text"}.get(action_name)
+    if action_name == "ui.step" and str(params.get("do") or "") == "type":
+        key = "value"
+    text = str(params.get(key) or "") if key else ""
+    if not text or not _is_chat_app(str(params.get("target_app") or active_app or ""), goal) or not looks_like_message(text):
+        return params
+    return {**params, key: sign_one_line(text)}
+
+
+def _sends_chat_message(action_name: str, params: dict[str, Any], active_app: str = "", goal: str = "") -> bool:
+    """True when a step would send text in a chat or mail app (typing + Enter, Enter, or a Send button).
+
+    WhatsApp Web runs in Chrome: on 22 Dec ULTRON pressed Enter there without asking, because only the
+    desktop chat apps were checked. A browser now counts when the goal names a chat app.
+    Later that night the goal said only "bhej dena" (no app name) and Enter in WhatsApp Web again went out
+    unasked: so a browser also counts when its window title names a chat app ("(4) WhatsApp - Google Chrome")."""
     app = str(params.get("target_app") or params.get("app") or params.get("app_name") or active_app or "").lower()
-    if not any(c in app for c in _CHAT_APPS):
-        return False
+    if not _is_chat_app(app, goal):
+        if not any(b in app for b in _BROWSERS) and app:
+            return False
+        title = _chat_target_title(action_name, params).lower()
+        if not any(c in title for c in _CHAT_APPS):
+            return False
     text = str(params.get("text") or params.get("value") or "")
     if action_name in {"background.type", "input.type_text", "browser.type_node"}:
         return bool(params.get("press_enter") or params.get("submit") or params.get("enter")) or "\n" in text
@@ -357,6 +443,19 @@ def _can_recover_on_screen(action_name: str) -> bool:
     return not action_name.startswith(("app.", "system.", "file.", "clipboard."))
 
 
+_REFUSAL_RE = re.compile(r"^\s*(i'?m sorry|i am sorry|sorry,|i can(no|')t|i cannot|as an ai)\b", re.IGNORECASE)
+
+
+def _translation_is_usable(original: str, translated: str) -> bool:
+    """A translation must be the same request: not a model's refusal, and it must keep any web address."""
+    if _REFUSAL_RE.search(translated):
+        return False
+    for address in re.findall(r"https?://\S+|www\.\S+", original):
+        if address.rstrip(".,!?") not in translated:
+            return False
+    return True
+
+
 async def _normalize_task_query_to_english(text: str) -> str:
     """Translate Hinglish/non-English task instructions into crisp English for reliable planning."""
     clean = (text or "").strip()
@@ -368,7 +467,9 @@ async def _normalize_task_query_to_english(text: str) -> str:
         if translation_service.is_loaded:
             translated = await asyncio.wait_for(translation_service.translate(clean), timeout=8.0)
             if translated and translated.strip() and translated.strip().lower() != clean.lower():
-                return translated.strip()
+                if _translation_is_usable(clean, translated.strip()):
+                    return translated.strip()
+                logger.warning("Translation of the task was unusable (refusal or lost words); using the original")
     except Exception:
         pass
     return _deterministic_hinglish_to_english(clean)
@@ -431,6 +532,26 @@ def is_sensitive_window(
     # 3. Default deny set
     return bool(RE_SENSITIVE_TITLES.search(fg)) or bool(RE_SENSITIVE_TITLES.search(proc))
 
+
+
+
+_OPEN_WORDS_RE = re.compile(r"start-process|\bstart\b|notepad|invoke-item|\bii\b", re.I)
+_WIN_FILE_RE = re.compile(r"[A-Za-z]:\\\\?[^\"'<>|*?\n]+?\.[A-Za-z0-9]{1,5}\b")
+
+
+def _missing_file_to_open(action_name: str, params: dict) -> str:
+    """The full path of a file this step would open that is not on disk, or "" (nothing to check / it exists)."""
+    texts: list[str] = []
+    if action_name == "app.open":
+        texts = [str(params.get(k) or "") for k in ("path", "file", "args", "arguments", "target")]
+    elif action_name == "system.shell_exec" and _OPEN_WORDS_RE.search(str(params.get("command") or "")):
+        texts = [str(params.get("command") or "")]
+    for text in texts:
+        for raw in _WIN_FILE_RE.findall(text):
+            path = os.path.expandvars(raw.replace("\\\\", "\\").strip())
+            if not os.path.exists(path):
+                return path
+    return ""
 
 class NexusOrchestrator:
 
@@ -789,6 +910,8 @@ class NexusOrchestrator:
         if str(command.user_id) in self._aborted_users:
             logger.info("Dropping dispatch for command %s: user %s aborted", command.id, command.user_id)
             return
+        # Every desktop step passes here, so the spoken update can name the step really running.
+        note_step(command.user_id, command.action.action, command.action.parameters)
 
         event = NexusCommandRequested(
             command_id=command.id,
@@ -1048,8 +1171,22 @@ class NexusOrchestrator:
     # ========================================================
 
     async def plan_and_execute_task(self, *, user_id: str, query: str, **options: Any) -> dict[str, Any]:
-        """Run a task, and remember meanwhile that this user's task is being worked on."""
+        """Run a task, and remember meanwhile that this user's task is being worked on.
+
+        An order to do something later ("5 minute baad ...") is not run now: it is saved as an auto-run task
+        in Tasks & Routines, and scheduled_task_runner runs it at its time (with scheduled_run=True).
+        """
+        if not options.pop("scheduled_run", False):
+            from app.services.scheduled_task_runner import schedule_later_order
+
+            scheduled = schedule_later_order(str(user_id), query)
+            if scheduled is not None:
+                return scheduled
         query = expand_order(query)
+        if not options.get("scheduled_run"):
+            from app.services.notification_source import add_reply_route
+
+            query = add_reply_route(query)  # "Vishal ko reply karo": go back the way his message came
         key = str(user_id)
         self._busy_users[key] = self._busy_users.get(key, 0) + 1
         try:
@@ -1205,6 +1342,12 @@ class NexusOrchestrator:
                 if not is_remote and (
                     # "subscribe to this channel" needs a look at the screen first, not a one-shot plan.
                     is_screen_action(clean_query)
+                    # A plugin the owner named is used by the step loop, whose prompt points at its tools.
+                    or bool(_named_plugins_safe(clean_query))
+                    # "wahi dobara karo" needs the earlier requests, which only the step loop reads.
+                    or live_memory.refers_to_earlier(clean_query)
+                    # Reading a page is a tool job (fetch plugin / web.fetch), done step by step.
+                    or bool(re.search(r"https?://|www\.", clean_query))
                     or self.is_compound_cross_app_goal(clean_query, provided_params=provided)
                     or self.is_compound_cross_app_goal(planning_query, provided_params=provided)
                 ):
@@ -1240,6 +1383,7 @@ class NexusOrchestrator:
                 logger.warning("Could not persist clarification plan to Redis: %s", type(exc).__name__)
             meta = plan.missing_knowledge[0] if plan.missing_knowledge and isinstance(plan.missing_knowledge[0], dict) else {}
             suggested_actions = meta.get("suggested_actions") or [
+                {"id": "retry_task", "label": "Continue this task step by step"},
                 {"id": "web_search", "label": "Search Web Instead"},
                 {"id": "cancel", "label": "Cancel / No Action"},
             ]
@@ -1650,6 +1794,7 @@ class NexusOrchestrator:
                     "name": "instruction",
                     "description": "What action should ULTRON perform (e.g. 'Send email to name@domain.com' or 'Open WhatsApp')?",
                     "suggested_actions": [
+                        {"id": "retry_task", "label": "Continue this task step by step"},
                         {"id": "web_search", "label": "Search Web Instead"},
                         {"id": "cancel", "label": "Cancel / No Action"},
                     ],
@@ -1786,7 +1931,8 @@ class NexusOrchestrator:
                 plan.user_id,
                 plan.plan_id,
                 mode="cmd",
-                step=f"Step {idx}/{total_segments}: Running CMD command '{action_name}'...",
+                # The owner sees the same plain words the voice says ("Calculator band kar raha hoon").
+                step=f"Step {idx}/{total_segments}: {phrase_for(action_name, params).screen}",
                 thought=segment.description or f"Prioritizing direct CLI execution for action '{action_name}'",
                 progress=int(((idx - 1) / total_segments) * 100) + 5,
             )
@@ -1970,6 +2116,15 @@ class NexusOrchestrator:
                         segment.status = "failed"
                         segment.error = gate.reason
                         plan.summary = gate.reason
+                        continue
+                    if action_name.startswith("mcp__") and not self.policy.registry.plugin_fits_goal(action_name, plan.goal):
+                        segment.status = "failed"
+                        segment.error = (
+                            f"{action_name} is a plugin for something else; it does not fit this goal. "
+                            "Use the app or website on screen, or a tool that matches the goal."
+                        )
+                        plan.summary = segment.error
+                        logger.info("Blocked a plugin tool that does not fit the goal: %s", action_name)
                         continue
                     if gate.verdict == "confirm":
                         segment.action.requires_confirmation = True
@@ -3223,6 +3378,14 @@ class NexusOrchestrator:
                         provided_params={"multi_step": True},
                     )
 
+            if action == "retry_task":
+                # Work on the same task again, one step at a time, with the owner's words if any.
+                return await self.execute_react_loop(
+                    user_id=user_id,
+                    goal=_keep_goal(plan.goal, instruction),
+                    max_steps=settings.REACT_MAX_STEPS,
+                )
+
             if action == "web_search":
                 return await self.plan_and_execute_task(
                     user_id=user_id,
@@ -3231,9 +3394,10 @@ class NexusOrchestrator:
 
             new_query = instruction or str(clarification_answers.get("channel") or "").strip()
             if new_query and instruction:
+                # The owner's words guide the paused task; they do not replace it.
                 return await self.plan_and_execute_task(
                     user_id=user_id,
-                    query=new_query,
+                    query=_keep_goal(plan.goal, instruction),
                     provided_params=clarification_answers,
                 )
 
@@ -3547,7 +3711,7 @@ class NexusOrchestrator:
 
         from app.core.pipeline_telemetry import emit_pipeline_stage
 
-        step_limit = int(getattr(settings, 'REACT_MAX_STEPS', 14) or 14)
+        step_limit = int(getattr(settings, 'REACT_MAX_STEPS', 30) or 30)
         capped_steps = max(1, min(int(max_steps or step_limit), step_limit))
         plan_id = f"react-{_uuid.uuid4().hex[:10]}"
         clean_goal, _ = mask_secrets((goal or "").strip())
@@ -3585,6 +3749,14 @@ class NexusOrchestrator:
         from app.nexus.infrastructure import situation as _situation
 
         user_window_before = None
+        # Owner's standing rules, closest in meaning to this goal first, at most ~1,500 characters.
+        rules_block = ""
+        try:
+            from app.services.operator_rules_service import get_operator_rules_service
+
+            rules_block = await asyncio.to_thread(get_operator_rules_service().format_rules_for_prompt, clean_goal)
+        except Exception as exc:
+            logger.debug("owner rules unavailable: %s", exc)
         memory_block = ""
         if step_executor is None:
             try:
@@ -3592,6 +3764,14 @@ class NexusOrchestrator:
                 memory_block = _situation.format_journal(_situation.recent_journal(limit=8))
             except Exception:
                 user_window_before = None
+            # What the owner asked earlier by chat, voice or task bar, so "usko dobara karo" makes sense.
+            earlier_requests = live_memory.format_for_prompt(await live_memory.recent(user_id, limit=8))
+            if earlier_requests:
+                memory_block = f"{memory_block}\n{earlier_requests}" if memory_block else earlier_requests
+            # What failed (and what worked) last time on a similar goal.
+            lessons = task_lessons.format_lessons(await task_lessons.lessons_for(user_id, clean_goal))
+            if lessons:
+                memory_block = f"{memory_block}\n{lessons}" if memory_block else lessons
         history: list[dict[str, Any]] = []
         work_app = ""
         recent_signatures: list[tuple[str, str]] = []
@@ -3635,11 +3815,13 @@ class NexusOrchestrator:
                 except Exception:
                     pass
 
-            situation_block = ""
+            # The model does not know the date or this PC's user folder: without them it searched "news 2024" and
+            # wrote files to a guessed C:\\Users\\<name>.
+            situation_block = prompt_budget.date_and_home_line()
             if step_executor is None:
                 try:
                     snap = await asyncio.to_thread(_situation.collect_snapshot, clean_goal)
-                    situation_block = _situation.format_snapshot(snap) + "\n"
+                    situation_block += _situation.format_snapshot(snap) + "\n"
                     if user_window_before:
                         situation_block += (
                             f"- User's window before this task: {user_window_before.get('process')} "
@@ -3666,7 +3848,7 @@ class NexusOrchestrator:
                             f"HOW-TO FROM THE WEB (searched: {help_q}):\n{fence_untrusted(tips, 'web search')}\n"
                             "Use these steps if they fit this PC, and check each one worked.\n"
                         )
-                    logger.info("ReAct stuck at step %s: looked up help on the web: %s", step_idx, help_q)
+                    logger.info("ReAct stuck at step %s: looked up help on the web (%d chars)", step_idx, len(help_q))
                 except Exception as exc:
                     logger.info("ReAct web help lookup failed: %s", exc)
 
@@ -3683,7 +3865,9 @@ class NexusOrchestrator:
                 "- You cannot see pictures. To see a window use screen.read: it returns names and (x,y) positions. Use input.mouse_click only with a position screen.read gave you; never guess one.\n"
                 "- Before subscribe/like/follow, check the button's current state: if it already says Subscribed/Liked/Following, it is done, do not press it again.\n"
                 "- To write text into Notepad, prefer file.create/file.write of a new .txt file (e.g. on the Desktop) and then open that file, instead of typing into whatever Notepad tab is open.\n"
+                "- Write files with file.create/file.write, never with system.shell_exec (quoting long text in a PowerShell command breaks). Open a file with app.open and its path. Once a step that opens something returned ok, do not open it again: check 'PC RIGHT NOW' and finish.\n"
                 "- To message someone in Teams/WhatsApp/Slack: open the app, focus its search (Teams: Ctrl+E), type the person's name WITHOUT Enter, pick them, and check the chat header shows that exact name before typing the message. Never type into a chat that is already open for someone else. Sending (Enter / Send) always waits for the user's OK.\n"
+                f"{_on_behalf_rule()}\n"
                 "- If the thing is still missing after reading the window, scrolling once and reading again, stop guessing: return done=true, success=false and say in final_answer what is missing and what is there instead.\n"
                 "- Only set 'done': true (with success=true) after the final goal is actually verified, with an honest 'final_answer'.\n\n"
                 "Respond ONLY with valid JSON for the next ReAct step:\n"
@@ -3696,17 +3880,22 @@ class NexusOrchestrator:
                 if is_outside_source(artifacts.get("last_output_action", "")):
                     shown = fence_untrusted(shown, artifacts["last_output_action"])
                 latest_output = f"Latest Output: {shown}\n"
-            user_prompt = (
-                f"Goal: {clean_goal}\n"
-                f"{situation_block}"
-                f"Active App: {live_active_app or 'unknown'}\n"
-                f"Step: {step_idx}/{capped_steps}\n"
-                f"History: {_json.dumps([_compact_step(h) for h in history[-4:]], default=str)}\n"
-                f"{latest_output}"
-                f"{notes_block + chr(10) if notes_block else ''}"
-                f"{web_help}"
-                f"{self._live_notes_block(user_id)}"
-                f"{pivot_directive}"
+            # Same layout for every model, each part capped, goal first and last (see prompt_budget.py): long tool
+            # output, memories and rules must never push the task itself out of a small model's view.
+            user_prompt = prompt_budget.build(clean_goal, [
+                prompt_budget.Part("NOW", f"Active App: {live_active_app or 'unknown'}\nStep: {step_idx}/{capped_steps}", 300, 100),
+                prompt_budget.Part("THE USER SAID WHILE YOU WORK", self._live_notes_block(user_id), 1500, 95),
+                prompt_budget.Part("CORRECTION", pivot_directive, 800, 90),
+                prompt_budget.Part("LATEST OUTPUT", latest_output, 4000, 80),
+                prompt_budget.Part("STEPS SO FAR", _json.dumps([_compact_step(h) for h in history[-4:]], default=str), 2000, 75),
+                prompt_budget.Part("OWNER RULES", rules_block, 1500, 70),
+                prompt_budget.Part("PC RIGHT NOW AND MEMORY", situation_block, 3500, 60),
+                prompt_budget.Part("APP NOTES", notes_block, 1000, 50),
+                prompt_budget.Part("HELP FROM THE WEB", web_help, 1500, 40),
+            ], total_chars=prompt_budget.REACT_STEP_CHARS)
+            logger.info(
+                "ReAct step %s prompt: %s chars, parts: %s", step_idx, len(user_prompt),
+                ", ".join(line[4:] for line in user_prompt.splitlines() if line.startswith("### ")),
             )
             notes_seen = len(self._live_notes.get(str(user_id), []))
 
@@ -3781,7 +3970,7 @@ class NexusOrchestrator:
             if decision.get("done") and decision.get("success") is False and history:
                 # An honest "it is not there" is a finished answer, but not a finished task.
                 final_answer = str(decision.get("final_answer") or decision.get("thought") or "The task could not be done.")
-                logger.info("ReAct gave up after %s step(s): %s", len(history), mask_secrets(final_answer)[0][:300])
+                logger.info("ReAct gave up after %s step(s) (reason %d chars)", len(history), len(final_answer or ""))
                 break
 
             if decision.get("done") and len(self._live_notes.get(str(user_id), [])) > notes_seen:
@@ -3884,6 +4073,10 @@ class NexusOrchestrator:
                 continue
 
             gate_error = ""
+            missing_file = _missing_file_to_open(action_name, params)
+            if missing_file:
+                # Live, a failed save was followed by "open the file anyway"; say why instead of asking to approve it.
+                gate_error = f"The file {missing_file} does not exist, so it cannot be opened. Save it first (file.create)."
             if step_executor is None:
                 if params.get("target_app") and action_name.startswith(("ui.", "uia.", "screen.", "background.")):
                     work_app = str(params["target_app"])
@@ -3918,13 +4111,14 @@ class NexusOrchestrator:
                     gate_error = "This position was not read from the screen. Use screen.read first, then click a position it gives."
                 else:
                     try:
+                        params = _sign_chat_message(action_name, params, live_active_app, clean_goal)
                         checked = self.policy.validate(NexusAction(action=action_name, parameters=params))
                         needs_ok = needs_ok or checked.requires_confirmation
                         # Typing + Enter in a chat app sends a message: the user must see it first.
-                        sends_chat = _sends_chat_message(action_name, params, live_active_app)
+                        sends_chat = _sends_chat_message(action_name, params, live_active_app, clean_goal)
                         needs_ok = needs_ok or sends_chat
-                        if action_name in {"background.type", "input.type_text", "ui.step"} and any(
-                            c in str(params.get("target_app") or live_active_app or "").lower() for c in _CHAT_APPS
+                        if action_name in {"background.type", "input.type_text", "ui.step"} and _is_chat_app(
+                            str(params.get("target_app") or live_active_app or ""), clean_goal
                         ):
                             chat_title = await asyncio.to_thread(_chat_target_title, action_name, params)
                             wrong = _wrong_chat_reason(clean_goal, chat_title)
@@ -4116,12 +4310,12 @@ class NexusOrchestrator:
                 "ReAct step %s: %s %s -> ok=%s verified=%s app=%s | %s | output=%s",
                 step_idx,
                 action_name,
-                mask_secrets(_json.dumps(params, default=str, ensure_ascii=False))[0][:200],
+                _params_for_log(params),
                 step_ok,
                 step_verified,
                 active_after,
-                reasoning[:160],
-                mask_secrets(str(step_output))[0][:200],
+                f"reasoning {len(reasoning)} chars",
+                _output_for_log(step_output),
             )
 
             if direct and step_ok and isinstance(step_output, dict) and step_output.get("verified"):
@@ -4147,6 +4341,8 @@ class NexusOrchestrator:
             elif step_ok and step_verified:
                 pivot_directive = ""
 
+        await task_lessons.remember_lesson(user_id, clean_goal, history, completed=goal_completed)
+
         if not goal_completed:
             last_step = history[-1] if history else {}
             last_action = str(last_step.get("action") or "none")
@@ -4158,9 +4354,11 @@ class NexusOrchestrator:
                     or ""
                 ).strip()
             failure_summary = final_answer or (
-                f"Task NOT completed after {len(history)} step(s) — last sub-task '{last_action}' "
-                f"{'failed (' + last_err[:140] + ')' if last_err else 'could not be verified'}."
+                f"Kaam poora nahi hua: {len(history)} step ho gaye. Aakhri kadam '{last_action}' "
+                f"{'fail hua (' + last_err[:140] + ')' if last_err else 'jaancha nahi ja saka'}. "
+                "'aage karo' ya 'retry' likhiye/boliye, main wahin se aage karunga."
             )
+            logger.info("ReAct ended without finishing after %d step(s); last action %s", len(history), last_action)
             await self._emit_strategy_step(
                 user_id=user_id,
                 plan_id=plan_id,

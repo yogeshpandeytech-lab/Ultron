@@ -343,7 +343,7 @@ def _build_default_chains(cfg: Any | None = None) -> dict[str, list[ModelChainEn
             ModelChainEntry(
                 id="tts-edge-tts",
                 provider="edge_tts",
-                model="en-US-JennyNeural",
+                model="en-IN-PrabhatNeural",
                 label="Microsoft Edge-TTS (Cloud)",
                 enabled=True,
                 is_local=False,
@@ -1062,15 +1062,15 @@ class ModelRouterService:
                     "tts": ["kokoro-82m"],
                 },
                 "voices": {
-                    "en": getattr(self.settings_obj, "VOICE_TTS_ENGLISH_VOICE", "af_heart"),
-                    "hi": getattr(self.settings_obj, "VOICE_TTS_HINDI_VOICE", "hf_alpha"),
+                    "en": getattr(self.settings_obj, "VOICE_TTS_ENGLISH_VOICE", "am_michael"),
+                    "hi": getattr(self.settings_obj, "VOICE_TTS_HINDI_VOICE", "hm_omega"),
                 },
             },
             "edge_tts": {
                 "is_configured": True,
                 "is_local": False,
                 "models": {
-                    "tts": ["en-US-JennyNeural", "hi-IN-SwaraNeural", "en-IN-NeerjaNeural", "en-US-GuyNeural", "en-GB-SoniaNeural"],
+                    "tts": ["en-IN-PrabhatNeural", "hi-IN-MadhurNeural", "en-US-JennyNeural", "hi-IN-SwaraNeural", "en-IN-NeerjaNeural", "en-US-GuyNeural", "en-GB-SoniaNeural"],
                 },
             },
             "faster_whisper": {

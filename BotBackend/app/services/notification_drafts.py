@@ -85,6 +85,23 @@ def _with_friendly_apps(items: list) -> list:
     return items
 
 
+KEEP_SECONDS = 2 * 24 * 3600  # notifications and drafts older than 2 days leave the inbox, seen or not
+
+
+def _is_recent(item: dict, field: str, now: float) -> bool:
+    stamp = item.get(field)
+    return not isinstance(stamp, (int, float)) or now - stamp <= KEEP_SECONDS  # no time: keep
+
+
+def _drop_old(state: dict, now: float | None = None) -> tuple[dict, bool]:
+    """Remove notifications (by `timestamp`) and drafts (by `created_at`) older than KEEP_SECONDS."""
+    now = time.time() if now is None else now
+    notifications = [n for n in state["notifications"] if _is_recent(n, "timestamp", now)]
+    drafts = [d for d in state["drafts"] if _is_recent(d, "created_at", now)]
+    removed = len(notifications) != len(state["notifications"]) or len(drafts) != len(state["drafts"])
+    return {"notifications": notifications, "drafts": drafts}, removed
+
+
 def _load_state() -> dict:
     with _LOCK:
         if not _STATE_FILE.exists():
@@ -131,6 +148,7 @@ async def create_draft_if_important(item: dict) -> dict | None:
         "sender": title,
         "message": body,
         "draft_reply": draft_text,
+        "source": item.get("source") or {},
         "status": "pending",
         "created_at": int(time.time()),
     }
@@ -152,6 +170,7 @@ async def _generate_reply_draft(app: str, sender: str, message: str) -> str:
             "Write a short, polite 1-sentence reply draft in natural English/Hinglish. "
             "Return ONLY the reply text, no quotes or commentary."
         )
+        from app.services.on_behalf import sign
         resp = await asyncio.wait_for(
             orch.chat(
                 messages=[
@@ -165,17 +184,42 @@ async def _generate_reply_draft(app: str, sender: str, message: str) -> str:
         text = resp if isinstance(resp, str) else getattr(resp, "text", str(resp))
         cleaned = (text or "").strip().strip('"')
         if cleaned:
-            return cleaned[:280]
+            return sign(cleaned[:280])  # the person learns it comes from the owner's assistant
     except Exception as exc:
         logger.debug("LLM draft fallback used: %s", exc)
+    from app.services.on_behalf import sign
 
     if "?" in message:
-        return "Hi, thanks for reaching out! Checking this now and will update you shortly."
-    return "Got your message, thank you! I'll follow up shortly."
+        return sign("Hi, thanks for reaching out! Checking this now and will update you shortly.")
+    return sign("Got your message, thank you! I'll follow up shortly.")
+
+
+def _fill_old_sources(state: dict) -> bool:
+    """Fill in what older saved notifications lack: the service name instead of "Google Chrome",
+    and the browser profile's own name for its profile folder."""
+    from app.services.notification_source import profile_info, service_for
+
+    changed = False
+    for item in state["notifications"] + state["drafts"]:
+        source = item.get("source") or {}
+        if source.get("browser") and source.get("profile") and "profile_name" not in source:
+            found = profile_info(source["browser"], source["profile"])
+            source["profile_name"], source["profile_email"] = found.get("name", ""), found.get("email", "")
+            changed = True
+        site = source.get("site")
+        service = service_for(site) if site else None
+        if service and item.get("app") != service["name"]:
+            item["app"] = service["name"]
+            changed = True
+    return changed
 
 
 def get_inbox_state() -> dict:
-    return _load_state()
+    state, removed = _drop_old(_load_state())
+    if _fill_old_sources(state) or removed:
+        _save_state(state)
+        logger.info("Inbox: removed notifications/drafts older than 2 days")
+    return state
 
 
 def update_draft_text(draft_id: str, new_text: str) -> dict | None:
@@ -283,7 +327,9 @@ async def analyze_notification_deep(
             break
 
     if linked_draft is None:
+        notification = next((n for n in state["notifications"] if str(n.get("id")) == str(notification_id)), {})
         linked_draft = {
+            "source": notification.get("source") or {},
             "id": str(uuid.uuid4())[:8],
             "notification_id": notification_id or str(uuid.uuid4())[:8],
             "app": src_app,

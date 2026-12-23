@@ -2,7 +2,43 @@
 
 Read this first if you are a new agent picking up this project. It records what was built in this session, when, how, and what is still open. For per-round details see `ULTRON_WORKLOG.md`; for bugs see `ULTRON_BUG_REPORT.md`.
 
-## 0. Where things stand (2026-12-20, 19:00) – newest, read first
+## 0. Where things stand (2026-12-22, 17:20) – newest, read first
+
+**Evening (owner's voice call):**
+- **Tasks at their time (new, seen live 17:12-17:16):** "2 minute baad Notepad kholo" in chat was saved as an auto-run task for 17:14. At 17:14 ULTRON opened Notepad by itself, saved the result on the task ("Done"), and reported it to the open app. Code: `BotBackend/app/services/scheduled_task_runner.py` (reads "N minute/ghante baad", runs due tasks every 30 s, reports runs the owner has not seen). Organizer tasks now have `user_id`, `auto_run`, `runs`. Tasks screen: per-task Auto switch and Results; the old page-only "Auto-Run ON/OFF" button is gone. Tests: `tests/test_scheduled_tasks.py`.
+- **One app:** `BotBackend/run_backend.py` starts the backend (the backend now runs this way, terminal tab "ultron backend"). `src-tauri/src/backend_launcher.rs` starts it when the app opens (needs an app rebuild). PyInstaller recipe `BotBackend/packaging/ultron-backend.spec`; build on E: `E:\ULTRON_build\dist\ultron-backend\` (1.3 GB; set ULTRON_HOME to the BotBackend folder).
+- **Shell 120 s time limit** in `os_exec.rs` (needs an app rebuild). Opening a file that does not exist is refused with "save it first".
+- Full backend suite: 629 passed; the 19 left need the test SQL Server or clash with the running backend's Qdrant lock.
+- **Contacts from conversation (17:40):** a named person (with number/email) makes ULTRON ask "save as contact?" aloud; yes/no by voice, chat, task bar or Save/Skip. `app/services/contact_learner.py`.
+- Database: start the backend with run_backend.py (it starts LocalDB and connects by pipe). If health shows database fail, restart the backend.
+- Plugin tokens/keys live encrypted in BotBackend/data/plugin_secrets.dpapi (Windows DPAPI, readable only by this Windows user); not in .env. See app/services/secret_store.py. Sign-ins renew themselves (mcp_oauth.refresh_sign_in_if_due).
+- Google services: connected 22 Dec (Settings > Google account, owner's own Desktop-app OAuth client). 7 services have own tools (google_tools.py); any other Google API works through connector.google.find_api/read/change (google_any_api.py), new permissions via Connect Google again. Only Gmail API is turned on in the Cloud project so far.
+- Toasts: 5 s, stay on hover, click opens the page and item (components/Toast.tsx).
+- Approvals: ULTRON asks aloud and opens the mic (services/approval_voice.py); click or say "haan approve karo". Sending in WhatsApp Web / chat in a browser also waits for approval.
+- Groq free key: 8,000 tokens/minute; ReAct steps are near it. Gemini key invalid (owner to renew).
+- Notification replies go back the same way (app, browser profile, site); see app/services/notification_source.py.
+- Inbox keeps notifications and drafts for 2 days only (`notification_drafts.KEEP_SECONDS`).
+- Scheduled tasks run only within 15 minutes after their time; unfinished runs are closed at start.
+- The app runs the new Rust build since 17:34 (launcher + shell time limit). The backend exe works, but never run it next to the dev backend (shared data/qdrant).
+- Not built yet: WhatsApp/email reports when the owner is away, using ULTRON from the phone, camera "owner is back" trigger (the report now goes when the app connects).
+
+
+**Midday, owner's voice call ("saari kamzoriyan theek karo", demo for a client):** done in code and tests: step names in spoken updates (no repeating line), mic no longer ends on a click/echo, rate limit works with Redis down, intent model knows the connected plugins, lessons from failed steps, model order free cloud > local > paid, owner's next words answer ULTRON's open question (voice, chat, task bar), inner thoughts shown briefly (chat bubble, Command Center), task-bar tasks speak steps, dev server on 127.0.0.1. Details: last section of `ULTRON_WORKLOG.md`.
+
+**Weaknesses still open (task list):**
+1. Seen live 12:47: chat lifts STOP, close-after-approval answer in chat. Not seen live yet: spoken step lines by voice, thinking line in the chat bubble, answering an open question, desktop-first WhatsApp.
+2. Shell commands have no time limit (Rust, needs VS Build Tools fixed).
+3. Done 13:05: spaCy `en_core_web_sm` installed, Kokoro TTS speaks.
+4. Running Redis container still from the old jarvesh compose (recreate wipes Redis data, owner's yes).
+5. Gmail/Calendar need the owner's Google sign-in; Google Cloud Console setup needs the owner's account; scheduled inbox check and suggestions not built yet.
+6. Brave key, Notion and GitHub sign-in; headset mic; C: 87% full; camera USB.
+
+
+**2026-12-22, morning:** voice "No speech was detected" last night (23:36-23:41) was silent audio from the mic (Groq and Deepgram heard nothing either; likely a Bluetooth headset), plus the `large-v3-turbo` model never finished downloading (20 MB `.incomplete`), so the owner switched to `small`. ULTRON now says when the mic sends silence. Fixed and checked live: "Task in progress" bar clears, URL tasks without a plugin name work (bad translations are rejected), Calculator closes after approval (Store apps), "mere pichle 3 kaam batao" answers from live memory, Docker/Ollama no longer die with the backend's terminal, Redis now snapshots to disk so live memory survives a Redis restart (checked). Chat now lifts an earlier STOP (type-checked only). `docker-compose.yml` Redis keeps data on a volume, but the running container comes from `C:\Users\hp\Desktop\jarvesh\BotBackend\docker-compose.yml` and was not recreated. Details: last section of `ULTRON_WORKLOG.md`.
+
+
+**2026-12-21, night:** branch `ultron-2026-12-21-web-base-model` (not pushed). Fixed: transcribe needs login, token kept out of logs, dev server local-only, Redis auto-start, approval outcome in chat, named plugins really used (live: fetch), stuck task keeps its goal, emotion failure no longer derails chat, empty answers. New Redis live memory of every request from any channel (`app/services/live_memory.py`). Details: last section of `ULTRON_WORKLOG.md`.
+
 
 **2026-12-20, evening:** live tests in the owner's open apps led to direct commands for subscribe, click by name, play/pause and writing in Notepad. Details: last section of `ULTRON_WORKLOG.md`. Every test with status and screenshot: `reports/ULTRON_Test_Report_2026-12-20.xlsx`.
 

@@ -98,7 +98,7 @@ export function Knowledge() {
 
       <div className="card">
         <h3>Add a PDF</h3>
-        <p className="muted small">The file is split into chunks and indexed so the chatbot can answer from it.</p>
+        <p className="muted small">The file is split into chunks and indexed so ULTRON can answer from it.</p>
         <div className="row">
           <input ref={fileRef} type="file" accept="application/pdf" onChange={(e) => void upload(e.target.files?.[0])} disabled={busy === "upload"} />
           {busy === "upload" && <span className="muted">Processing... this can take a while</span>}

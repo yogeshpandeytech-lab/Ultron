@@ -2,6 +2,21 @@
 
 ULTRON is a local-first, hybrid cloud/edge autonomous AI platform combining a **FastAPI + WebSocket orchestration backend (`BotBackend`)** with a **Tauri + React + TypeScript desktop client (`ultron-desktop-client`)**. It pairs low-latency multilingual voice interaction, RAG knowledge retrieval, MCP tool connectivity, and closed-loop Win32 UI Automation / Vision execution behind multi-layer privacy and safety controls.
 
+What it is for, in one page: [PROJECT_SYNOPSIS.md](PROJECT_SYNOPSIS.md).
+
+---
+
+## How ULTRON works (plain words)
+
+1. You speak (hold to talk or "Hey Ultron") or type in Chat. Speech is turned into text.
+2. The backend decides what you want: a plain question, a question about your documents, or a job for the PC.
+3. For a job, the NEXUS orchestrator plans one step, the desktop app does it (open an app, type, click, read the screen), the backend looks at the result and picks the next step, until the job is done.
+4. Risky steps (sending a message, deleting, running a command) wait for your **Approve**.
+5. The answer is shown and spoken. Every task and its result is saved in live memory (Redis) and the database, so ULTRON can continue it later.
+6. A job for later ("5 minute baad Notepad kholo") is saved in **Tasks & Routines** and ULTRON runs it at its time by itself (`BotBackend/app/services/scheduled_task_runner.py`). Turn on the lightning (Auto) button on any task to let ULTRON do it at its time; **Results** shows what happened each run.
+
+Models: free cloud models first, local Ollama when a cloud model fails or its limit is used up, paid models last.
+
 ---
 
 ## Desktop UI Showcase
@@ -126,8 +141,10 @@ Open `.env` and fill in, at least:
 ```powershell
 cd BotBackend
 docker compose up -d redis
-.\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000
+.\.venv\Scripts\python.exe run_backend.py
 ```
+
+`run_backend.py` starts the server on `127.0.0.1:8000` (`--port` to change it) and says so clearly if the port is already taken. The older `uvicorn.exe app.main:app --host 127.0.0.1 --port 8000` still works.
 
 Wait for the start to finish (the first start loads models and can take a minute), then check it:
 
@@ -202,6 +219,20 @@ npm run tauri dev
 ```
 
 A change in `src/` shows up at once. A change in `src-tauri/` (Rust) needs the app to be rebuilt.
+
+When the app opens and no backend answers on port 8000, it starts one by itself (`src-tauri/src/backend_launcher.rs`: `ULTRON_BACKEND_DIR`, then `ultron-backend.exe` next to the app, then the `BotBackend` folder) and stops it again when the app closes.
+
+### Backend as one program (optional)
+
+```powershell
+cd BotBackend
+.\.venv\Scripts\python.exe -m pip install pyinstaller
+.\.venv\Scripts\python.exe -m PyInstaller packaging\ultron-backend.spec --noconfirm --workpath E:\ULTRON_build\work --distpath E:\ULTRON_build\dist
+$env:ULTRON_HOME = "C:\path\to\BotBackend"   # folder with .env, data\ and app\models
+E:\ULTRON_build\dist\ultron-backend\ultron-backend.exe
+```
+
+The build is about 1.3 GB, so it goes to another drive. Models and data are not copied into it; `ULTRON_HOME` points to them.
 
 ### 5. Order and ports
 

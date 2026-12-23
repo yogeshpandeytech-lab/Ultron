@@ -16,6 +16,7 @@ import { CommandCenterArchitecture } from "../components/CommandCenterArchitectu
 import { GreetingModal, fromUpcomingDate, type GreetingTarget } from "../components/GreetingModal";
 import { BRAND } from "../lib/brand";
 import { tauriInvoke } from "../lib/tauri";
+import { ClaudeRunsCard } from "../components/ClaudeRunsCard";
 
 interface SystemInfoPayload {
   platform: string;
@@ -385,6 +386,8 @@ export function Home() {
         wakeWordEnabled={n.wakeWordEnabled}
         wakeWordListening={n.wakeWordListening}
       />
+
+      {user?.role === "admin" && <ClaudeRunsCard />}
 
       {/* Neural Engine Sequential Warmup Pipeline (2050 Telemetry) */}
       <div className={`card pipeline-hud pipeline-hud-${warmupState?.status ?? "idle"}`}>
