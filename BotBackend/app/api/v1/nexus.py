@@ -11,6 +11,7 @@ import time
 import wave
 from uuid import UUID, uuid4
 
+from collections.abc import Callable
 from typing import Any
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -29,8 +30,10 @@ from app.nexus.application.fast_router import FastIntentRouter, is_invented_tran
 from app.nexus.application.transcript_fix import fix_transcript
 from app.nexus.application.llm_adapter import NexusLLMAdapter
 from app.nexus.application.orchestrator import is_sensitive_window
-from app.nexus.application.spoken_status import for_voice, narrate
+from app.nexus.application.spoken_status import narrate
+from app.services.contact_learner import answer_contact_question
 from app.nexus.application.voice_approval import parse_decision
+from app.services.live_memory import remember
 from app.services.laptop_watch import expand_order
 from app.nexus.domain.events import NexusCommandProgress, NexusCommandResult
 from app.nexus.infrastructure.redis_repository import NexusRedisRepository
@@ -288,6 +291,33 @@ async def _handle_audio(
         connection,
         {"type": "nexus.voice.transcript", "text": transcription},
     )
+    # ULTRON asked "save Neeraj as a contact?": a spoken yes/no answers that first.
+    contact_reply = None if open_prompt else await answer_contact_question(user_id, transcription)
+    if contact_reply is not None:
+        await websocket_manager.send_json(connection, {"type": "nexus.voice.response", "text": contact_reply})
+        try:
+            await websocket_manager.send_bytes(connection, await _tts_provider.generate_speech(contact_reply, language="hi"))
+        except Exception as exc:
+            logger.debug("Could not speak the contact answer: %s", type(exc).__name__)
+        await websocket_manager.send_json(
+            connection, {"type": "nexus.voice.status", "status": "idle", "message": contact_reply}
+        )
+        return
+    # ULTRON just asked "N cheezein review ke liye hain, dikhaun?" (services/review_items.py): yes opens the list.
+    from app.services import review_items
+
+    review_answer = None if open_prompt else review_items.answer_to_reminder(user_id, transcription)
+    if review_answer is not None:
+        reply = "Yeh rahi list." if review_answer else "Theek hai, baad mein dekh lijiye. Ghanti ke icon mein sab rahega."
+        if review_answer:
+            await websocket_manager.send_json(connection, {"type": "review.show"})
+        await websocket_manager.send_json(connection, {"type": "nexus.voice.response", "text": reply})
+        try:
+            await websocket_manager.send_bytes(connection, await _tts_provider.generate_speech(reply, language="hi"))
+        except Exception as exc:
+            logger.debug("Could not speak the review answer: %s", type(exc).__name__)
+        await websocket_manager.send_json(connection, {"type": "nexus.voice.status", "status": "idle", "message": reply})
+        return
     # An approval prompt was on screen when the user started speaking: "approve" / "cancel" answers it.
     decision = parse_decision(transcription) if open_prompt else None
     if open_prompt and decision is not None:
@@ -356,8 +386,8 @@ async def _handle_audio(
     mic_task.add_done_callback(_background_voice_tasks.discard)
     replying = False
 
-    async def _speak_update(text: str) -> None:
-        audio = await _tts_provider.generate_speech(for_voice(text), language="hi")
+    async def _speak_update(text: str, voice_text: str) -> None:
+        audio = await _tts_provider.generate_speech(voice_text, language="hi")
         if replying or turn_task is None or turn_task.done():
             return
         # The app skips the sound that follows while the user is speaking or a reply is playing.
@@ -402,6 +432,7 @@ async def _handle_audio(
                 user_id=user_id,
                 query=transcription,
             )
+            await remember(user_id, "voice", transcription, task_result)
             if isinstance(task_result, dict):
                 await websocket_manager.send_json(connection, task_result)
                 reply_text = str(
@@ -428,6 +459,7 @@ async def _handle_audio(
                 conversation_id=conversation_id,
                 query=transcription,
                 db=db,
+                reply_is_spoken=True,
             )
         except AppException as exc:
             logger.warning("Voice chat response failed: %s", exc.message)
@@ -613,6 +645,28 @@ def evaluate_screen_frame_security(
 
     return False, ""
 
+
+
+def _start_spoken_updates(connection: Any, user_id: str) -> Callable[[], None]:
+    """Speak which step a task-bar task is on while it runs. Returns the function that stops it."""
+    finished = asyncio.Event()
+
+    async def _speak(screen_text: str, voice_text: str) -> None:
+        audio = await _tts_provider.generate_speech(voice_text, language="hi")
+        if finished.is_set():
+            return
+        await websocket_manager.send_json(connection, {"type": "nexus.voice.progress", "text": screen_text})
+        await websocket_manager.send_bytes(connection, audio)
+
+    narrator = asyncio.create_task(narrate(user_id, _speak, lambda: not finished.is_set()))
+    _background_voice_tasks.add(narrator)
+    narrator.add_done_callback(_background_voice_tasks.discard)
+
+    def _stop() -> None:
+        finished.set()
+        narrator.cancel()
+
+    return _stop
 
 @router.websocket("/ws/nexus")
 async def nexus_websocket(
@@ -1233,18 +1287,33 @@ async def nexus_websocket(
                 elif is_safe:
                     session_roast_override = 0
 
+                # A typed yes/no in the task bar answers ULTRON's "save as contact?" question.
+                contact_reply = await answer_contact_question(user_id, query_str)
+                if contact_reply is not None:
+                    await websocket_manager.send_json(
+                        connection, {"type": "nexus.task.completed", "status": "completed", "summary": contact_reply}
+                    )
+                    continue
+
                 async def _run_task() -> None:
                     try:
                         is_remote = bool(message.get("is_remote"))
-                        task_res = await _orchestrator.plan_and_execute_task(
-                            user_id=user_id,
-                            query=query_str,
-                            provided_params=provided_params,
-                            persona_settings=persona_settings,
-                            session_roast_override=session_roast_override,
-                            target_permissions=connection.permissions,
-                            is_remote=is_remote,
-                        )
+                        # Say aloud which step is running, as voice requests already do (not in silent mode).
+                        spoken = None if is_remote or message.get("silent") else _start_spoken_updates(connection, user_id)
+                        try:
+                            task_res = await _orchestrator.plan_and_execute_task(
+                                user_id=user_id,
+                                query=query_str,
+                                provided_params=provided_params,
+                                persona_settings=persona_settings,
+                                session_roast_override=session_roast_override,
+                                target_permissions=connection.permissions,
+                                is_remote=is_remote,
+                            )
+                        finally:
+                            if spoken is not None:
+                                spoken()
+                        await remember(user_id, "remote task" if is_remote else "task", query_str, task_res)
 
                         # Check if task was dispatched remotely by a paired controller
                         ctrl_conn_id = message.get("controller_connection_id")
@@ -1271,7 +1340,11 @@ async def nexus_websocket(
                                 await websocket.send_json(task_res)
                                 await websocket_manager.send_json(ctrl_conn, task_res)
                         else:
+                            from app.services import approval_voice
+
+                            question = approval_voice.prepare(task_res)  # waiting for approval: ask aloud too
                             await websocket_manager.send_to_user(user_id, task_res, channel="nexus")
+                            await approval_voice.speak(user_id, question)
 
                         # Persist task turn to MSSQL database (user_bot_chat) for historical timeline
                         if user_id and str(user_id).isdigit():
@@ -1393,6 +1466,11 @@ async def nexus_websocket(
                             clarification_answers=answers,
                         )
                         await websocket_manager.send_to_user(user_id, clarified_res, channel="nexus")
+                        # A task started from chat shows its outcome there too, like after an approval.
+                        from app.services.routes.chat_service import post_outcome_to_chat
+
+                        await post_outcome_to_chat(plan_id, clarified_res)
+                        await remember(user_id, "answer to ULTRON's question", str(answers.get("instruction") or answers.get("action") or "answered"), clarified_res)
                     except Exception as e:
                         logger.error("Error providing clarification for user %s: %s", user_id, type(e).__name__)
 
@@ -1448,6 +1526,10 @@ async def nexus_websocket(
                             approved=approved,
                         )
                         await websocket_manager.send_to_user(user_id, decided, channel="nexus")
+                        from app.services.routes.chat_service import post_outcome_to_chat
+
+                        await post_outcome_to_chat(confirm_plan_id, decided)
+                        await remember(user_id, "approval", decided.get("goal") or f"{'approved' if approved else 'declined'} a waiting task", decided)
                         if not approved and connection.paired_db_connection_id:
                             c_conn = websocket_manager.get_connection_by_db_id(connection.paired_db_connection_id)
                             if c_conn:

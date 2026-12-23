@@ -15,8 +15,20 @@ export interface OrganizerTask {
   due_time?: string;
   recurrence: TaskRecurrence;
   completed: boolean;
+  /** ULTRON does this task by itself at its time (backend scheduled_task_runner). */
+  auto_run: boolean;
+  /** What happened each time ULTRON ran it, newest last. */
+  runs: TaskRun[];
   created_at?: string;
   updated_at?: string;
+}
+
+export interface TaskRun {
+  date: string;
+  started?: string;
+  finished?: string;
+  status: "running" | "done" | "waiting" | "failed";
+  summary?: string;
 }
 
 export interface CreateTaskPayload {
@@ -25,6 +37,7 @@ export interface CreateTaskPayload {
   due_date: string;
   due_time?: string;
   recurrence: TaskRecurrence;
+  auto_run?: boolean;
 }
 
 export interface UpdateTaskPayload {
@@ -33,6 +46,7 @@ export interface UpdateTaskPayload {
   due_date?: string;
   due_time?: string;
   recurrence?: TaskRecurrence;
+  auto_run?: boolean;
   completed?: boolean;
   target_date?: string;
 }
@@ -63,6 +77,8 @@ export function normalizeOrganizerTask(raw: unknown): OrganizerTask | null {
     due_time: typeof r.due_time === "string" && r.due_time.trim() ? r.due_time.trim() : undefined,
     recurrence: isValidRecurrence(r.recurrence) ? r.recurrence : "none",
     completed: Boolean(r.completed_for_date ?? r.completed),
+    auto_run: Boolean(r.auto_run),
+    runs: Array.isArray(r.runs) ? (r.runs as TaskRun[]).filter((x) => x && typeof x.date === "string") : [],
     created_at: typeof r.created_at === "string" ? r.created_at : undefined,
     updated_at: typeof r.updated_at === "string" ? r.updated_at : undefined,
   };

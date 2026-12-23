@@ -3,6 +3,8 @@ import logging
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile, status
 
+from app.core.middleware.jwt_handler import get_current_user
+
 from app.core.exceptions import NoSpeechDetectedError
 from app.api.deps import DeepgramProviderDep, rate_limit
 from app.api.response_factory import ResponseHandler
@@ -90,6 +92,7 @@ _wake_done_at = 0.0
 )
 async def transcribe_audio(
     stt: DeepgramProviderDep,
+    _caller: dict = Depends(get_current_user),
     file: UploadFile = File(...),
     user_id: str = Form(..., min_length=1, description="Caller's user id — used for rate limiting"),
 ) -> TranscribeResponse:

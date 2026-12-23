@@ -1,13 +1,9 @@
 # Start here (ULTRON)
 
-1. **Dependencies** (already isolated inside this repo):
-   - Backend: `cd BotBackend`, copy `.env.example` to `.env` if missing (already provisioned locally without committing), use `.venv\Scripts\python.exe`.
-   - Frontend: `cd ultron-desktop-client`, `npm install`.
-2. **One-Command Launch**:
-   - Run `.\scripts\start_ultron.ps1` from `c:\Users\hp\Desktop\ultron` to start Redis (`127.0.0.1:6379`), Ollama (`127.0.0.1:11434`), BotBackend (`127.0.0.1:8000`), and `ultron-desktop-client` (`npm run tauri dev`).
-   - Pass `-SkipDesktop` to start backend services only.
-3. **Database Migration (fresh LocalDB database `ultron_personal_db`)**:
-   - `cd BotBackend` and run `alembic -c app/db/alembic.ini upgrade head`.
-   - Use `python -m app.cli create-owner --email <email>` to provision the owner account if needed.
-4. **Baseline Repo**:
-   - The previous Jarvis/NEXUS codebase remains untouched at `c:\Users\hp\Desktop\jarvesh`.
+1. **What ULTRON is:** [PROJECT_SYNOPSIS.md](PROJECT_SYNOPSIS.md).
+2. **Install and run:** [README.md](README.md#how-to-run-windows). Short version:
+   - Backend: `cd BotBackend`, `docker compose up -d redis`, `.\.venv\Scripts\python.exe run_backend.py`.
+   - Frontend: `cd ultron-desktop-client`, `npm run dev`, then start `src-tauri\target\debug\ultron-desktop-client.exe`.
+   - Or everything at once: `.\scripts\start_ultron.ps1` (`-SkipDesktop` for backend services only).
+3. **Database (fresh LocalDB `ultron_personal_db`):** in `BotBackend`, `alembic -c app/db/alembic.ini upgrade head`, then `python -m app.cli create-owner --email <email>`.
+4. **Current state for developers:** [ULTRON_SESSION_HANDOFF.md](ULTRON_SESSION_HANDOFF.md) section 0, and the newest part of [ULTRON_WORKLOG.md](ULTRON_WORKLOG.md).

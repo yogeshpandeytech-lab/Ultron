@@ -62,7 +62,7 @@ def test_kokoro_synthesizes_a_playable_wav_for_detected_language():
     class Pipeline:
         def __call__(self, text, *, voice):
             assert text == "नमस्ते"
-            assert voice == "hf_alpha"
+            assert voice == "hm_omega"  # male Hindi voice (owner's choice)
             yield "नमस्ते", "phonemes", np.array([0.0, 0.5, -0.5], dtype=np.float32)
 
     provider = KokoroTTSProvider()

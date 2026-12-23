@@ -12,12 +12,9 @@ router = APIRouter(
 )
 
 MAX_PDF_SIZE_BYTES = settings.MAX_PDF_SIZE_IN_MB * 1024 * 1024
-# task_id -> progress dict. Ingestion is synchronous today, so unknown ids report 'completed'.
-_ingestion_progress: dict[str, dict] = {}
 PDF_MAGIC = b"%PDF-"
 
 
-@router.post("/upload-document", response_model=DocumentWithChunksResponse, status_code=status.HTTP_200_OK)
 @router.post("/uploadPdf", response_model=DocumentWithChunksResponse, status_code=status.HTTP_200_OK)
 async def upload_pdf(svc: DocumentServiceDep, _admin: AdminDep,
                      file: UploadFile = File(...)) -> DocumentWithChunksResponse:
@@ -194,12 +191,4 @@ async def retry_pending_chunks(svc: DocumentServiceDep, _admin: AdminDep, doc_id
     result = await svc.retry_pending_chunks(doc_id)
     return RetryPendingChunksResponse(**result)
 
-@router.get("/ingestion-status/{task_id}")
-async def get_ingestion_status(_admin: AdminDep, task_id: str) -> dict:
-    return _ingestion_progress.get(task_id, {
-        "task_id": task_id,
-        "phase": "completed",
-        "progress": 100,
-        "message": "Ingestion ready",
-        "state": "completed"
-    })
+

@@ -81,8 +81,11 @@ class KokoroTTSProvider:
 
                 try:
                     if lang_code in {"a", "b"}:
-                        import spacy.util
-                        if not spacy.util.is_package("en_core_web_sm"):
+                        import importlib.util
+
+                        # find_spec, not spacy.util.is_package: a model installed from its wheel file has no
+                        # pip name spaCy recognises, and Kokoro then refused a model that loads fine.
+                        if importlib.util.find_spec("en_core_web_sm") is None:
                             raise ProviderError(
                                 "Kokoro requires spacy model 'en_core_web_sm' (falling back to next TTS engine)."
                             )

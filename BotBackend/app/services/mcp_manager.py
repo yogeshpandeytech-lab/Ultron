@@ -88,10 +88,72 @@ def _dotenv_name(server_id: str, key: str, *, header: bool = False) -> str:
     return slug[:100]
 
 
-def _write_to_dotenv(values: dict[str, str]) -> None:
+def _write_plugin_secrets(values: dict[str, str]) -> None:
+    """Store plugin keys/tokens: encrypted (Windows DPAPI, app/services/secret_store.py), else in .env."""
+    from app.services import secret_store
+
+    if secret_store.available():
+        secret_store.save(values)
+        return
     from app.services.env_manager import get_env_manager
 
     get_env_manager().update_env(custom_vars=values, reload_models=False)
+
+
+def _referenced_names(servers: list["MCPServerConfig"]) -> set[str]:
+    """The "${NAME}" references in the plugin configs."""
+    return {
+        m.group(1)
+        for cfg in servers
+        for mapping in (cfg.env, cfg.headers)
+        for v in (mapping or {}).values()
+        if (m := _ENV_REF.match(str(v).strip()))
+    }
+
+
+def _load_dotenv_secrets(servers: list["MCPServerConfig"]) -> dict[str, str]:
+    """Plugin secrets still written in .env. Nothing else copies .env into os.environ (the settings
+    class reads it for its own fields only), so without this "${NAME}" resolved to "" after a restart."""
+    from app.services.env_manager import _parse_env_file, get_env_manager
+
+    dotenv = _parse_env_file(get_env_manager().env_path)
+    found = {n: dotenv[n] for n in _referenced_names(servers) if dotenv.get(n)}
+    for name, value in found.items():
+        os.environ.setdefault(name, value)
+    return found
+
+
+def _move_dotenv_secrets_to_store(servers: list["MCPServerConfig"]) -> None:
+    """One-time move: plugin secrets that older versions wrote as plain text into .env go to the
+    encrypted store, then leave .env (and .env.bak). Only names the plugin configs refer to move."""
+    from app.services import secret_store
+
+    in_dotenv = _load_dotenv_secrets(servers)
+    if not secret_store.available():
+        return  # off Windows .env stays the store
+    stored = secret_store.read_all()
+    to_move = {n: v for n, v in in_dotenv.items() if n.startswith("MCP_")}
+    to_move.update({n: stored[n] for n in to_move if n in stored})  # the store wins: it is the newer copy
+    if not to_move:
+        return
+    secret_store.save(to_move)
+    if secret_store.read_all().keys() >= to_move.keys():  # only drop from .env once the copy reads back
+        from app.services.env_manager import get_env_manager
+
+        manager = get_env_manager()
+        manager.update_env(delete_keys=sorted(to_move), reload_models=False)
+        _drop_lines_from(manager.backup_path, set(to_move))  # .env.bak is the old .env: same lines
+        os.environ.update(to_move)  # deleting a .env key also drops it from os.environ; the store has it now
+        logger.info("Moved %d plugin secret(s) from .env to the encrypted store", len(to_move))
+
+
+def _drop_lines_from(path: Path, names: set[str]) -> None:
+    if not path.exists():
+        return
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    kept = [line for line in lines if line.split("=", 1)[0].strip() not in names]
+    if len(kept) != len(lines):
+        path.write_text("".join(kept), encoding="utf-8")
 
 
 def mask_secret_value(value: str) -> str:
@@ -521,7 +583,7 @@ class LightweightMCPClient:
 
             rpc_headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
             if self.config.headers:
-                rpc_headers.update(self.config.headers)
+                rpc_headers.update({k: resolve_env_ref(v) for k, v in self.config.headers.items()})
 
             req_id = self._next_id()
             payload: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
@@ -548,7 +610,7 @@ class MCPManager:
         env_writer: Callable[[dict[str, str]], None] | None = None,
     ) -> None:
         # Only the real app (default storage) writes plugin secrets into the real .env.
-        self._env_writer = env_writer if env_writer is not None else (None if storage_path else _write_to_dotenv)
+        self._env_writer = env_writer if env_writer is not None else (None if storage_path else _write_plugin_secrets)
         self.storage_path = Path(storage_path) if storage_path else _default_storage_path()
         self.storage_path.parent.mkdir(parents=True, exist_ok=True)
         self._servers: dict[str, MCPServerConfig] = {}
@@ -556,6 +618,26 @@ class MCPManager:
         self._statuses: dict[str, MCPServerStatus] = {}
         self._retries: set[asyncio.Task[Any]] = set()
         self._load()
+        if not storage_path and env_writer is None:  # the real app, not a test with its own files
+            self._load_plugin_secrets()
+
+    def _load_plugin_secrets(self) -> None:
+        from app.services import secret_store
+
+        try:
+            secret_store.load_into_environ()
+            _move_dotenv_secrets_to_store(list(self._servers.values()))
+        except Exception as exc:  # plugins then just ask to sign in again
+            logger.error("Could not load plugin secrets: %s", type(exc).__name__)
+
+    async def _refresh_sign_in(self, cfg: MCPServerConfig) -> None:
+        """Get a new sign-in token first when the saved one is about to run out (see mcp_oauth)."""
+        from app.services.mcp_oauth import refresh_sign_in_if_due
+
+        try:
+            await refresh_sign_in_if_due(cfg)
+        except Exception as exc:  # the old token is tried; a 401 then says to sign in again
+            logger.warning("Sign-in refresh failed for %s: %s", cfg.id, type(exc).__name__)
 
     def _load(self) -> None:
         if not self.storage_path.exists():
@@ -573,8 +655,9 @@ class MCPManager:
             logger.error("Failed to load MCP server config from %s: %s", self.storage_path, type(exc).__name__)
             self._servers = {}
 
-    def _move_secrets_to_dotenv(self) -> None:
-        """Put plugin keys/tokens into .env and keep only "${NAME}" references in the plugin config."""
+    def _move_secrets_out_of_config(self) -> None:
+        """Put plugin keys/tokens in the secret store (encrypted; .env off Windows) and keep only
+        "${NAME}" references in the plugin config file."""
         if self._env_writer is None:
             return
         pending: dict[str, str] = {}
@@ -594,7 +677,7 @@ class MCPManager:
         try:
             self._env_writer(pending)
         except Exception as exc:  # keep the key in the plugin config rather than lose it
-            logger.warning("Could not store plugin secrets in .env (%s); keeping them in the plugin config", exc)
+            logger.warning("Could not store plugin secrets (%s); keeping them in the plugin config", type(exc).__name__)
             return
         for cfg, field_name, key, name in changes:
             mapping = dict(getattr(cfg, field_name))
@@ -603,7 +686,7 @@ class MCPManager:
             os.environ[name] = pending[name]
 
     def _save(self) -> None:
-        self._move_secrets_to_dotenv()
+        self._move_secrets_out_of_config()
         payload = {"servers": [cfg.model_dump(mode="json") for cfg in self._servers.values()]}
         tmp_path = self.storage_path.with_suffix(".json.tmp")
         tmp_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -771,7 +854,20 @@ class MCPManager:
             discovered.append(info)
         return discovered
 
-    async def connect_server(self, server_id: str) -> MCPServerStatus:
+    async def _renewed_after_401(self, cfg: MCPServerConfig, exc: Exception) -> bool:
+        """The plugin refused the token (401): try one renewal. True when a new token was saved."""
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status != 401 and "401" not in str(exc):
+            return False
+        from app.services.mcp_oauth import refresh_sign_in_if_due
+
+        try:
+            return await refresh_sign_in_if_due(cfg, force=True)
+        except Exception as renew_exc:
+            logger.warning("Sign-in renewal after 401 failed for %s: %s", cfg.id, type(renew_exc).__name__)
+            return False
+
+    async def connect_server(self, server_id: str, *, _after_renewal: bool = False) -> MCPServerStatus:
         cfg = self._servers.get(server_id)
         if cfg is None:
             raise KeyError(f"Unknown MCP server: {server_id}")
@@ -782,6 +878,7 @@ class MCPManager:
             self._statuses[server_id] = st
             return st
 
+        await self._refresh_sign_in(cfg)
         t0 = time.perf_counter()
         client = LightweightMCPClient(cfg)
         try:
@@ -798,6 +895,8 @@ class MCPManager:
             self._statuses[server_id] = st
             return st
         except Exception as exc:
+            if not _after_renewal and await self._renewed_after_401(cfg, exc):
+                return await self.connect_server(server_id, _after_renewal=True)
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             err_msg = str(exc) or type(exc).__name__
             logger.warning("MCP server '%s' connection failed: %s", server_id, type(exc).__name__)
@@ -840,6 +939,7 @@ class MCPManager:
         cfg = self._servers.get(server_id)
         if cfg is None:
             raise KeyError(f"Unknown MCP server: {server_id}")
+        await self._refresh_sign_in(cfg)
         t0 = time.perf_counter()
         client = LightweightMCPClient(cfg)
         try:
@@ -916,8 +1016,13 @@ class MCPManager:
         cfg = self._servers.get(tool.server_id)
         if cfg is None or not cfg.enabled:
             raise RuntimeError(f"MCP server '{tool.server_id}' is not enabled")
-        client = LightweightMCPClient(cfg)
-        return await client.call_tool(tool.name, arguments or {})
+        await self._refresh_sign_in(cfg)
+        try:
+            return await LightweightMCPClient(cfg).call_tool(tool.name, arguments or {})
+        except Exception as exc:
+            if await self._renewed_after_401(cfg, exc):
+                return await LightweightMCPClient(cfg).call_tool(tool.name, arguments or {})
+            raise
 
 
 _mcp_manager_singleton: MCPManager | None = None
@@ -928,3 +1033,51 @@ def get_mcp_manager() -> MCPManager:
     if _mcp_manager_singleton is None:
         _mcp_manager_singleton = MCPManager()
     return _mcp_manager_singleton
+
+
+_PLUGIN_WORD = re.compile(r"\b(plugin|plug-in|mcp)\b|प्लगइन|प्लग इन", re.IGNORECASE)
+
+
+# Plugin names that are also everyday words: they only count next to the word plugin/MCP.
+_EVERYDAY_NAMES = {"time", "memory", "fetch", "filesystem", "file", "files", "sequential", "thinking", "search", "browser"}
+
+
+def connected_tools_summary(max_tools_per_plugin: int = 8) -> str:
+    """One line per connected plugin with its tool names, for prompts that must know what ULTRON can do now."""
+    manager = get_mcp_manager()
+    down = {sid for sid, st in manager.list_statuses().items() if st.get("error")}
+    tools: dict[str, list[str]] = {}
+    for t in manager.list_tools(enabled_only=True):
+        if t["server_id"] not in down:
+            tools.setdefault(t["server_id"], []).append(str(t.get("name") or t["wire_name"]))
+    return "\n".join(
+        f"- {server}: {', '.join(names[:max_tools_per_plugin])}" for server, names in sorted(tools.items())
+    )
+
+
+def named_plugins(text: str) -> dict[str, list[str]]:
+    """Connected plugins the owner's request points at, with their tool wire names.
+
+    A distinctive name is enough ("github pe mere repos dikhao", "notion mein note banao"); a name that is
+    also an everyday word ("time", "memory", "fetch") needs the word plugin/MCP next to it."""
+    if not text:
+        return {}
+    says_plugin = bool(_PLUGIN_WORD.search(text))
+    manager = get_mcp_manager()
+    down = {sid for sid, st in manager.list_statuses().items() if st.get("error")}
+    tools: dict[str, list[str]] = {}
+    for t in manager.list_tools(enabled_only=True):
+        if t["server_id"] not in down:
+            tools.setdefault(t["server_id"], []).append(t["wire_name"])
+    lowered = text.lower()
+    found: dict[str, list[str]] = {}
+    for server_id, wires in tools.items():
+        names = {server_id.lower()} | {p for p in re.split(r"[-_]", server_id.lower()) if len(p) >= 4 and p not in {"remote", "server", "browser", "mcp"}}
+        if any(
+            re.search(rf"\b{re.escape(n)}\b", lowered) and (says_plugin or n not in _EVERYDAY_NAMES)
+            for n in names
+        ):
+            found[server_id] = wires
+    if says_plugin and not found:
+        logger.info("A plugin was mentioned but no connected one matches; connected: %s", ", ".join(tools) or "none")
+    return found

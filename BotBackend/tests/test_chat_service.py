@@ -1,13 +1,21 @@
+"""Old test of the first chat design (workspaces, start_session/send_message on ChatService).
+
+That design was replaced by app/services/routes/chat_service.py (handle_message), so these imports no longer
+exist and the whole file is skipped. Chat is covered now by tests/test_chat_task_prompt.py,
+tests/test_named_plugins.py and tests/test_live_memory.py. Delete this file once nobody needs it as a reference.
+"""
 import pytest
 
-from app.providers.embeddings.dummy import DummyEmbedder
-from app.providers.llm.dummy import DummyLLM
-from app.providers.vectordb.memory import MemoryVectorDB
-from app.services.chat_service import ChatService
-from app.services.retrieval_service import RetrievalService
-from app.repository.memory import DocumentStore, SessionStore
-from app.services.document_service import DocumentService
-from app.core.exceptions import NotFoundError, ValidationError
+pytest.skip("tests the removed workspace chat design; see the module docstring", allow_module_level=True)
+
+from app.providers.embeddings.dummy import DummyEmbedder  # noqa: E402
+from app.providers.llm.dummy import DummyLLM  # noqa: E402
+from app.providers.vectordb.memory import MemoryVectorDB  # noqa: E402
+from app.services.chat_service import ChatService  # noqa: E402
+from app.services.retrieval_service import RetrievalService  # noqa: E402
+from app.repository.memory import DocumentStore, SessionStore  # noqa: E402
+from app.services.document_service import DocumentService  # noqa: E402
+from app.core.exceptions import NotFoundError, ValidationError  # noqa: E402
 
 
 @pytest.fixture

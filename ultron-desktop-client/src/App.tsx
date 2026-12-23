@@ -7,7 +7,7 @@ import { Layout } from "./components/Layout";
 import { Login } from "./pages/Login";
 import { ForgotPassword } from "./pages/ForgotPassword";
 import { ResetPassword } from "./pages/ResetPassword";
-import { ToastProvider } from "./components/Toast";
+import { ToastNavigation, ToastProvider } from "./components/Toast";
 import { applyTheme, getTheme } from "./lib/theme";
 import { Widget } from "./pages/Widget";
 import { SpotlightBar } from "./components/SpotlightBar";
@@ -59,6 +59,7 @@ export default function App() {
     <ToastProvider>
     <AuthProvider>
       <BrowserRouter>
+        <ToastNavigation />
         <SpotlightBar />
         <Routes>
           <Route path="/login" element={<Login />} />

@@ -86,7 +86,7 @@ console.log("Running executor unit tests in tests/executor.test.mjs...");
 
   const { homePathPrelude } = await import("../src/desktop/executor.ts");
   const deskB64 = Buffer.from("Desktop\\oj_test.txt", "utf8").toString("base64");
-  for (const home of ["C:\\Users\\%USERNAME%\\", "%USERPROFILE%\\", "$env:USERPROFILE\\", "~\\"]) {
+  for (const home of ["C:\\Users\\%USERNAME%\\", "C:\\Users\\yogesh\\", "%USERPROFILE%\\", "$env:USERPROFILE\\", "~\\"]) {
     assert.ok(homePathPrelude(home + "Desktop\\oj_test.txt").includes(deskB64), `home form ${home} must resolve`);
   }
   console.log("PASS: home folder variables resolve inside the user folder");

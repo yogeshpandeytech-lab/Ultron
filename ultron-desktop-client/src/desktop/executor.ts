@@ -253,8 +253,10 @@ const pick = (p: Record<string, unknown>, ...keys: string[]): string => {
 /** Resolves a user path and refuses anything outside the user's profile folder. */
 export function homePathPrelude(path: string): string {
   // Planners also write the home folder as C:\Users\%USERNAME%, %HOMEDRIVE%%HOMEPATH% or $env:USERPROFILE.
+  // A model may also guess a user name (C:\Users\someone\Documents): files only ever go under this PC's own
+  // home folder, so any C:\Users\<name>\ prefix is read as the home folder.
   const rel = path
-    .replace(/^(?:%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%|\$env:USERPROFILE|[a-z]:[\\/]users[\\/]%USERNAME%)[\\/]?/i, "")
+    .replace(/^(?:%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%|\$env:USERPROFILE|[a-z]:[\\/]users[\\/][^\\/]+)[\\/]?/i, "")
     .replace(/^~[\\/]?/, "");
   return (
     `$h=$env:USERPROFILE.TrimEnd('\\')+'\\';$p=[System.IO.Path]::GetFullPath([System.IO.Path]::Combine($h,${psText(rel)}));` +
@@ -285,7 +287,8 @@ export function buildFileCommand(action: string, p: Record<string, unknown>): st
       return `${pre};${exists};[void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($p));[System.IO.File]::WriteAllText($p,${psText(content)});'Saved '+$p`;
     }
     case "file.delete":
-      return `${pre};if(-not [System.IO.File]::Exists($p)){throw 'File not found'};[System.IO.File]::Delete($p);'Removed '+$p`;
+      // Recycle Bin, not a permanent delete: a wrong file can be put back.
+      return `${pre};if(-not [System.IO.File]::Exists($p)){throw 'File not found'};Add-Type -AssemblyName Microsoft.VisualBasic;[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p,'OnlyErrorDialogs','SendToRecycleBin');if([System.IO.File]::Exists($p)){throw 'File is still there'};'Moved to the Recycle Bin: '+$p`;
     default:
       throw new Error(`Unsupported file action: ${action}`);
   }
@@ -295,7 +298,18 @@ export function buildCloseAppCommand(p: Record<string, unknown>): string {
   const raw = pick(p, "app", "name", "process", "application");
   const name = raw.replace(/\.exe$/i, "");
   if (!/^[\w .-]{1,60}$/.test(name)) throw new Error("Invalid application name");
-  return `Stop-Process -Name ${psq(name)} -ErrorAction Stop;'Closed '+${psq(name)}`;
+  // Store apps run under other process names (Calculator is CalculatorApp), so when no process has
+  // the exact name, close windowed processes whose name contains it. A Store app's window belongs to
+  // ApplicationFrameHost, so its own process often shows no window: then match on the name alone.
+  const n = psq(name);
+  const nameMatch = `$_.ProcessName -like ('*'+${n}+'*')`;
+  return (
+    `$p=@(Get-Process -Name ${n} -ErrorAction SilentlyContinue);` +
+    `if(-not $p){$p=@(Get-Process|Where-Object{$_.MainWindowHandle -ne 0 -and ${nameMatch}})};` +
+    `if(-not $p){$p=@(Get-Process|Where-Object{${nameMatch}})};` +
+    `if(-not $p){throw ('No open app named '+${n})};` +
+    `$p|Stop-Process -ErrorAction Stop;'Closed '+(($p|ForEach-Object ProcessName|Sort-Object -Unique) -join ', ')`
+  );
 }
 
 /** Windows Core Audio: reads and sets the exact level and mute state (volume keys can only step and toggle). */
@@ -363,8 +377,11 @@ export function parseKeyPress(p: Record<string, unknown>): { key: string; modifi
 }
 
 const BATTERY_COMMAND =
+  // The charger state comes from Windows' power line status: Win32_Battery.BatteryStatus also
+  // reports "full" or "unknown" while on battery, which was read as "plugged in".
   "$b=Get-CimInstance Win32_Battery|Select-Object -First 1;" +
-  "if($b){'Battery '+$b.EstimatedChargeRemaining+'%, '+$(if($b.BatteryStatus -eq 1){'on battery'}else{'plugged in'})}else{'No battery found on this PC'}";
+  "Add-Type -AssemblyName System.Windows.Forms;$l=[System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus;" +
+  "if($b){'Battery '+$b.EstimatedChargeRemaining+'%, '+$(if($l -eq 'Online'){'plugged in'}elseif($l -eq 'Offline'){'on battery'}else{'charger state unknown'})}else{'No battery found on this PC'}";
 
 const DISK_COMMAND =
   "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3'|ForEach-Object{$_.DeviceID+' '+[math]::Round($_.FreeSpace/1GB,1)+' GB free of '+[math]::Round($_.Size/1GB,1)+' GB'}";
@@ -464,6 +481,19 @@ async function dispatch(action: string, parameters: Record<string, unknown>): Pr
         result = play ? await tab(true) : "NONE";
       }
       return { status: "success", action, output: describeTabResult(result, url) };
+    }
+    case "app.open":
+    case "app.launch": {
+      // Desktop app first; when it is not installed, its website (the backend adds web_url for apps
+      // that have one, such as WhatsApp or Teams).
+      try {
+        return await tauriInvoke<unknown>("execute_desktop_action", { action, parameters });
+      } catch (e) {
+        const web = pick(parameters, "web_url");
+        if (!/^https:\/\//i.test(web)) throw e;
+        await openExternal(web);
+        return { status: "success", action, output: `The ${pick(parameters, "app", "app_name")} app is not installed, so its website was opened: ${web}` };
+      }
     }
     case "app.close": {
       const out = await runShell(buildCloseAppCommand(parameters));

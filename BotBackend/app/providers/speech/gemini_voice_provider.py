@@ -52,7 +52,7 @@ class GeminiVoiceProvider:
         self._api_key_env = api_key_env
         self.stt_model = (stt_model or getattr(settings, "GEMINI_MODEL", "") or "gemini-2.5-flash").strip()
         self.tts_model = (tts_model or getattr(settings, "GEMINI_TTS_MODEL", "") or "gemini-2.5-flash-preview-tts").strip()
-        self.voice_name = (voice_name or getattr(settings, "GEMINI_TTS_VOICE", "") or "Kore").strip()
+        self.voice_name = (voice_name or getattr(settings, "GEMINI_TTS_VOICE", "") or "Charon").strip()
         self.timeout = float(timeout or 30.0)
 
     def _resolve_key(self) -> str:

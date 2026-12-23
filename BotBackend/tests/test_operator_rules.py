@@ -50,5 +50,5 @@ def test_rules_mask_secrets_and_inject_into_planner_prompt(tmp_path: Path, monke
 
     planner = NexusPlanner(_dummy_llm, build_default_registry())
     prompt = planner._build_system_prompt()
-    assert "OWNER-LEARNED BEHAVIORAL RULES" in prompt
+    assert "Owner's standing rules" in prompt
     assert "Always confirm before sending email" in prompt

@@ -4,7 +4,7 @@ else (welcome, login notice, escalation alert, any future email type).
 Drop-in usage:
     await email.send_template_safe(
         to=user.email, subject="Welcome!",
-        title="Welcome to ChatBot!",
+        title="Welcome!",
         greeting="Hi Acme Corp,",
         body_lines=["Your account is ready."],
         button_text="Go to Dashboard", button_url="https://app.example.com/dashboard",
@@ -65,7 +65,7 @@ class EmailService:
         button_url: str | None = None,
         accent_color: str = "#2563eb",  # blue default; use "#dc2626" for alerts
         preheader: str | None = None,
-        brand_name: str = "Techfeature ChatBot",
+        brand_name: str | None = None,  # None = settings.brand_line ("ULTRON — Assistant of <owner>")
     ) -> None:
         """The ONE template for every email type. Pass different content;
         layout and styling stay consistent across welcome/login/notification/alert."""
@@ -79,7 +79,7 @@ class EmailService:
             button_url=button_url,
             accent_color=accent_color,
             preheader=preheader,
-            brand_name=brand_name,
+            brand_name=brand_name or settings.brand_line,
             current_year=date.today().year,
         )
         plain_lines = []

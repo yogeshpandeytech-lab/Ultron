@@ -180,7 +180,11 @@ async def _check_gemini() -> None:
     if not settings.GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY not configured")
     async with httpx.AsyncClient(timeout=CHECK_TIMEOUT_SECONDS) as client:
-        r = await client.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={settings.GEMINI_API_KEY}")
+        # The key goes in a header: in the URL it ended up in error logs with the failed request's address.
+        r = await client.get(
+            "https://generativelanguage.googleapis.com/v1beta/models",
+            headers={"x-goog-api-key": settings.GEMINI_API_KEY},
+        )
         r.raise_for_status()
 
 

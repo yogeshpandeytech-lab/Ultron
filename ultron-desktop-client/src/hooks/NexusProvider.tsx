@@ -1,10 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CONFIG } from "../config";
-import { getFreshAccessToken } from "../api/client";
+import { api, getFreshAccessToken } from "../api/client";
 import { isTauri, tauriInvoke, tauriListen } from "../lib/tauri";
 import { session } from "../lib/session";
 import { createUUID } from "../lib/id.ts";
 import { parseDecision } from "../lib/voiceApproval.ts";
+import { REVIEW_OPEN_EVENT, REVIEW_REFRESH_EVENT, remindReview } from "../api/review";
+import { parseReviewAnswer, shouldRemindReview } from "../lib/reviewReminder";
 import {
   abortExecution,
   captureFrame,
@@ -106,6 +108,29 @@ export interface TaskState {
   media: MediaItem[];
   banter?: string;
   strategyMeta?: StrategyStepMeta | null;
+  /** What ULTRON did and thought inside the task, newest last (shown in the Command Center). */
+  thinking: ThinkingEntry[];
+}
+
+export interface ThinkingEntry {
+  at: number; // ms since epoch
+  step: number | null;
+  action: string;
+  model: string;
+  text: string;
+  status: string;
+}
+
+const MAX_THINKING = 40;
+
+/** Adds a thought unless it repeats the last one (the backend sends each step on two channels). */
+function withThought(list: ThinkingEntry[] | undefined, entry: Omit<ThinkingEntry, "at">): ThinkingEntry[] {
+  const prev = list ?? [];
+  const text = entry.text.trim();
+  if (!text) return prev;
+  const last = prev[prev.length - 1];
+  if (last && last.text === text && last.step === entry.step) return prev;
+  return [...prev, { ...entry, text, at: Date.now() }].slice(-MAX_THINKING);
 }
 
 export interface LiveView {
@@ -202,7 +227,13 @@ interface NexusApi {
   stopRecording: () => void;
   runTask: (query: string) => boolean;
   answerClarification: (answers: Record<string, string>) => void;
+  /** True when the text was taken as the answer to ULTRON's open question about a task. */
+  answerOpenQuestion: (text: string) => boolean;
   decide: (approved: boolean) => void;
+  /** ULTRON's open "save these people as contacts?" question (backend contact_learner), or null. */
+  contactQuestion: ContactQuestion | null;
+  /** Save / Skip buttons for contactQuestion. A spoken or typed yes/no answers it on the backend too. */
+  answerContactQuestion: (save: boolean) => void;
   refreshWorkflows: () => void;
   abortTask: () => Promise<void>;
   dismissTask: () => void;
@@ -233,7 +264,7 @@ type Msg = Record<string, unknown> & { type?: string };
 
 const IDLE_TASK: TaskState = {
   taskRunSeq: 0, status: "idle", goal: "", mode: "", step: "", thought: "", progress: null,
-  grounding: "", elementsSeen: 0, summary: "", steps: [], media: [], strategyMeta: null,
+  grounding: "", elementsSeen: 0, summary: "", steps: [], media: [], strategyMeta: null, thinking: [],
 };
 
 const MIME_CANDIDATES = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
@@ -278,6 +309,19 @@ function audioType(bytes: Uint8Array): string {
 const str = (v: unknown, fallback = ""): string => (typeof v === "string" ? v : fallback);
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
+/** The mic level is checked every 60 ms. Ignore the first 400 ms after it opens (click, echo). */
+const MIC_SETTLE_MS = 400;
+/** 4 loud ticks in a row (about a quarter second) before it counts as the owner speaking. */
+const SPEECH_MIN_TICKS = 4;
+/** "Hey Ultron" takes about a second to say: shorter sounds are not sent to be transcribed. */
+const WAKE_MIN_BURST_MS = 700;
+
+export interface ContactQuestion {
+  question: string;
+  people: { name: string; email?: string | null; phone?: string | null }[];
+  askedAt: number;
+}
+
 export function NexusProvider({ children }: { children: ReactNode }) {
   const toast = useToast();
   const [link, setLink] = useState<LinkState>("connecting");
@@ -293,9 +337,19 @@ export function NexusProvider({ children }: { children: ReactNode }) {
   const [task, setTask] = useState<TaskState>(IDLE_TASK);
   const [live, setLive] = useState<LiveView | null>(null);
   const [clarification, setClarification] = useState<Clarification | null>(null);
+  const [contactQuestion, setContactQuestion] = useState<ContactQuestion | null>(null);
+  /** The mic opens once after the contact question has been spoken (see the effect near hands-free). */
+  const listenForContactRef = useRef<{ heardSpeech: boolean } | null>(null);
+  // ULTRON said "N cheezein review ke liye hain, dikhaun?": open the mic once after it, and a typed yes/no answers it.
+  const listenForReviewRef = useRef<{ heardSpeech: boolean; askedAt: number } | null>(null);
+  const reviewAskedAtRef = useRef(0);
+  // An approval ULTRON asked aloud (backend services/approval_voice.py): open the mic for "haan approve karo".
+  const listenForApprovalRef = useRef<{ heardSpeech: boolean; askedAt: number } | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const confirmationRef = useRef<Confirmation | null>(null);
   confirmationRef.current = confirmation;
+  const clarificationRef = useRef<typeof clarification>(null);
+  clarificationRef.current = clarification;
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [log, setLog] = useState<LogLine[]>([]);
   const [silentMode, setSilentMode] = useState<boolean>(false);
@@ -730,7 +784,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
           if (notice !== lastFallbackToastRef.current.text || nowMs - lastFallbackToastRef.current.at > 60_000) {
             lastFallbackToastRef.current = { text: notice, at: nowMs };
             addLog("info", notice);
-            toast.push("info", notice);
+            toast.push("info", notice, { to: "/settings?tab=models" });
           }
           break;
         }
@@ -741,6 +795,65 @@ export function NexusProvider({ children }: { children: ReactNode }) {
             addLog("info", `Ambient briefing: ${briefing.title}`);
             toast.push("info", briefing.title);
           }
+          break;
+        }
+        case "nexus.task.scheduled": {
+          // "5 minute baad ..." was saved as an auto-run task; nothing runs now.
+          const text = str(msg.summary, "Task scheduled");
+          addLog("task", text);
+          toast.push("info", text, { to: msg.task_id ? `/tasks#task-${str(msg.task_id)}` : "/tasks" });
+          break;
+        }
+        case "nexus.contact.suggest": {
+          // ULTRON asks aloud whether to save people from the conversation; the mic opens after it speaks.
+          const question = str(msg.question);
+          const people = Array.isArray(msg.people) ? (msg.people as ContactQuestion["people"]) : [];
+          if (question && people.length) {
+            setContactQuestion({ question, people, askedAt: Date.now() });
+            addLog("info", question);
+            if (msg.listen !== false) listenForContactRef.current = { heardSpeech: false };
+          }
+          break;
+        }
+        case "nexus.contact.answered": {
+          setContactQuestion(null);
+          listenForContactRef.current = null;
+          const text = str(msg.text);
+          if (text) {
+            addLog("info", text);
+            toast.push(msg.saved ? "ok" : "info", text, msg.saved ? { to: "/contacts" } : undefined);
+          }
+          break;
+        }
+        case "organizer.reminder": {
+          // A Tasks & Routines entry that is not a PC job ("evening walk"): ULTRON says it and shows it.
+          const text = str(msg.text);
+          if (text) {
+            toast.push("info", text, { to: msg.task_id ? `/tasks#task-${str(msg.task_id)}` : "/tasks" });
+            addLog("info", text);
+          }
+          break;
+        }
+        case "organizer.runs.report": {
+          // Tasks ULTRON ran by itself while the owner was away (backend scheduled_task_runner).
+          const text = str(msg.text);
+          if (text) {
+            addLog("task", text);
+            toast.push("info", text.split("\n").slice(0, 3).join(" | "), { to: "/tasks" });
+          }
+          window.dispatchEvent(new CustomEvent(REVIEW_REFRESH_EVENT)); // they also wait behind the bell
+          break;
+        }
+        case "review.ask": {
+          // Spoken by the backend too (api/v1/review.py /remind); the answer comes by voice or typing.
+          const text = str(msg.text);
+          reviewAskedAtRef.current = Date.now();
+          if (msg.listen === true) listenForReviewRef.current = { heardSpeech: false, askedAt: Date.now() };
+          if (text) toast.push("info", text);
+          break;
+        }
+        case "review.show": {
+          window.dispatchEvent(new CustomEvent(REVIEW_OPEN_EVENT));
           break;
         }
         case "nexus.contact.reminder": {
@@ -755,17 +868,19 @@ export function NexusProvider({ children }: { children: ReactNode }) {
           };
           if (notification?.message) {
             addLog("info", `Contact reminder: ${notification.message}`);
-            toast.push("info", notification.message);
+            toast.push("info", notification.message, {
+              to: `/contacts?search=${encodeURIComponent(notification.contact_name || "")}`,
+            });
           }
           break;
         }
         case "nexus.inbox.update": {
-          const draft = (msg.draft ?? null) as { app?: string; sender?: string; draft_reply?: string } | null;
+          const draft = (msg.draft ?? null) as { id?: string; app?: string; sender?: string; draft_reply?: string } | null;
           const notif = (msg.notification ?? null) as { app?: string; title?: string } | null;
           if (draft?.draft_reply) {
             const label = `Draft reply ready (${str(draft.app)} · ${str(draft.sender)}): "${str(draft.draft_reply)}"`;
             addLog("task", label);
-            toast.push("info", label);
+            toast.push("info", label, { to: draft.id ? `/inbox#draft-${draft.id}` : "/inbox" });
           } else if (notif?.title) {
             addLog("task", `${str(notif.app)}: ${str(notif.title)}`);
           }
@@ -798,6 +913,9 @@ export function NexusProvider({ children }: { children: ReactNode }) {
             mode: str(msg.mode) === "gui" ? "gui" : "cmd",
             step: str(msg.step, t.step),
             thought: str(msg.thought, t.thought),
+            thinking: withThought(t.thinking, {
+              step: stepIndex, action: str(msg.step), model: modelUsed, text: str(msg.thought) || reasoning, status: "running",
+            }),
             progress: num(msg.progress) ?? t.progress,
             grounding: str(msg.grounding, t.grounding),
             elementsSeen: num(msg.ui_elements_seen) ?? t.elementsSeen,
@@ -838,6 +956,9 @@ export function NexusProvider({ children }: { children: ReactNode }) {
           setTask((t) => ({
             ...t,
             status: t.status === "idle" ? "running" : t.status,
+            thinking: withThought(t.thinking, {
+              step: stepIndex, action: str(msg.action), model: modelUsed, text: reasoning, status: str(msg.status),
+            }),
             strategyMeta: {
               strategy_used: strategyUsed || t.strategyMeta?.strategy_used || "",
               step_index: stepIndex ?? t.strategyMeta?.step_index ?? null,
@@ -960,6 +1081,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
               risk: str(msg.risk, "sensitive"),
               message: str(msg.message),
             });
+            if (msg.listen === true) listenForApprovalRef.current = { heardSpeech: false, askedAt: Date.now() };
           }
           break;
         }
@@ -1301,6 +1423,10 @@ export function NexusProvider({ children }: { children: ReactNode }) {
         let heardSpeech = false;
         let lastVoiceAt = startedAt;
         let noiseFloor = voiceThreshold * 0.45;
+        // A click when the mic opens, or the echo of ULTRON's own voice, used to count as speech: the
+        // recording then stopped after a second of quiet and sent nothing. So the first moment is ignored,
+        // and only a run of loud ticks (a spoken word) counts as the owner speaking.
+        let loudTicksInARow = 0;
         levelTimer.current = window.setInterval(() => {
           analyser.getByteTimeDomainData(buf);
           let sum = 0;
@@ -1314,9 +1440,13 @@ export function NexusProvider({ children }: { children: ReactNode }) {
             if (!heardSpeech && curLevel < dynamicThreshold) {
               noiseFloor = noiseFloor * 0.94 + curLevel * 0.06;
             }
-            if (curLevel >= dynamicThreshold) {
+            const loud = curLevel >= dynamicThreshold && now - startedAt > MIC_SETTLE_MS;
+            loudTicksInARow = loud ? loudTicksInARow + 1 : 0;
+            if (loud && (heardSpeech || loudTicksInARow >= SPEECH_MIN_TICKS)) {
               heardSpeech = true;
               lastVoiceAt = now;
+            } else if (loud) {
+              // Too short so far to be a word; wait for the next tick.
             } else if ((heardSpeech && now - lastVoiceAt > 880) || (!heardSpeech && now - startedAt > 6500)) {
               if (!heardSpeech) silentTurn = true;
               const r = recorderRef.current;
@@ -1387,12 +1517,34 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     toast.push("error", "Emergency STOP triggered");
   }, [addLog, sendJson, stopRecording, toast, stopPlayback]);
 
+  /**
+   * While ULTRON is asking how to go on with a task, what the owner says or types next (voice, task bar
+   * or chat) answers that question: the backend joins it to the paused task and continues from the
+   * current screen, instead of starting a new task that has forgotten the first one.
+   */
+  const answerOpenQuestion = useCallback(
+    (text: string): boolean => {
+      const open = clarificationRef.current;
+      const q = text.trim();
+      if (!open || !q) return false;
+      if (!sendJson({ type: "nexus.task.clarification_reply", plan_id: open.planId, answers: { instruction: q } })) {
+        return false;
+      }
+      setClarification(null);
+      setTask((t) => ({ ...t, status: "running", step: "Continuing the task with your guidance..." }));
+      addLog("task", `Guidance for the open task: ${q}`);
+      return true;
+    },
+    [addLog, sendJson],
+  );
+
   const runTask = useCallback(
     (query: string): boolean => {
       const q = query.trim();
+      if (answerOpenQuestion(q)) return true;
       if (!q || task.status === "running") return false;
       resetExecutionAbort();
-      if (!sendJson({ type: "nexus.task", query: q, parameters: { background_mode: backgroundMode } })) {
+      if (!sendJson({ type: "nexus.task", query: q, silent: silentMode, parameters: { background_mode: backgroundMode } })) {
         toast.push("error", "Not connected to ULTRON");
         return false;
       }
@@ -1421,7 +1573,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
         .catch(() => {});
       return true;
     },
-    [addLog, backgroundMode, sendJson, task.status, toast],
+    [addLog, answerOpenQuestion, backgroundMode, sendJson, silentMode, task.status, toast],
   );
 
   const answerClarification = useCallback(
@@ -1461,6 +1613,16 @@ export function NexusProvider({ children }: { children: ReactNode }) {
         decide(answer);
         return true;
       }
+      // A typed "haan" / "nahi" right after "N cheezein review ke liye hain, dikhaun?".
+      const reviewAnswer = Date.now() - reviewAskedAtRef.current < 90_000 ? parseReviewAnswer(q) : null;
+      if (reviewAnswer !== null) {
+        reviewAskedAtRef.current = 0;
+        listenForReviewRef.current = null;
+        if (reviewAnswer) window.dispatchEvent(new CustomEvent(REVIEW_OPEN_EVENT));
+        else toast.push("info", "Theek hai, baad mein. Ghanti ke icon mein sab rahega.");
+        return true;
+      }
+      if (answerOpenQuestion(q)) return true;
       interruptSpeech();
       resetExecutionAbort();
       if (!sendJson({ type: "nexus.text.command", text: q, silent: silentMode, parameters: { background_mode: backgroundMode } })) {
@@ -1481,7 +1643,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       addLog("command", `Command: ${q}`);
       return true;
     },
-    [addLog, backgroundMode, decide, interruptSpeech, sendJson, silentMode, toast],
+    [addLog, answerOpenQuestion, backgroundMode, decide, interruptSpeech, sendJson, silentMode, toast],
   );
 
   const setWakeWordEnabled = useCallback((val: boolean) => {
@@ -1512,6 +1674,106 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     }, 700);
     return () => window.clearTimeout(timer);
   }, [handsFreeMode, recording, voice, link, startRecording]);
+
+  // After ULTRON has spoken its "save as contact?" question, open the mic once for the yes/no.
+  // If no speech comes (silent mode, voice failed), open it after 6 seconds anyway.
+  useEffect(() => {
+    const listen = listenForContactRef.current;
+    if (!listen || !contactQuestion || recording || link !== "open") return;
+    if (voice === "speaking") {
+      listen.heardSpeech = true;
+      return;
+    }
+    if (voice !== "idle") return;
+    const waitMs = listen.heardSpeech ? 400 : Math.max(0, 6000 - (Date.now() - contactQuestion.askedAt));
+    const timer = window.setTimeout(() => {
+      if (listenForContactRef.current !== listen) return;
+      listenForContactRef.current = null;
+      void startRecording({ autoStopOnSilence: true });
+    }, waitMs);
+    return () => window.clearTimeout(timer);
+  }, [contactQuestion, voice, recording, link, startRecording]);
+
+  // Same for an approval: after the spoken "Approve karun?" open the mic once; the answer goes through
+  // dispatchTextCommand -> parseDecision, like a click on Approve / Decline.
+  useEffect(() => {
+    const listen = listenForApprovalRef.current;
+    if (!listen) return;
+    if (!confirmation) {
+      listenForApprovalRef.current = null; // answered by click
+      return;
+    }
+    if (recording || link !== "open") return;
+    if (voice === "speaking") {
+      listen.heardSpeech = true;
+      return;
+    }
+    if (voice !== "idle") return;
+    const waitMs = listen.heardSpeech ? 400 : Math.max(0, 6000 - (Date.now() - listen.askedAt));
+    const timer = window.setTimeout(() => {
+      if (listenForApprovalRef.current !== listen) return;
+      listenForApprovalRef.current = null;
+      void startRecording({ autoStopOnSilence: true });
+    }, waitMs);
+    return () => window.clearTimeout(timer);
+  }, [confirmation, voice, recording, link, startRecording]);
+
+  // After the spoken review reminder, open the mic once (same way as for an approval).
+  useEffect(() => {
+    const listen = listenForReviewRef.current;
+    if (!listen || recording || link !== "open") return;
+    if (voice === "speaking") {
+      listen.heardSpeech = true;
+      return;
+    }
+    if (voice !== "idle") return;
+    const waitMs = listen.heardSpeech ? 400 : Math.max(0, 6000 - (Date.now() - listen.askedAt));
+    const timer = window.setTimeout(() => {
+      if (listenForReviewRef.current !== listen) return;
+      listenForReviewRef.current = null;
+      void startRecording({ autoStopOnSilence: true });
+    }, waitMs);
+    return () => window.clearTimeout(timer);
+  }, [voice, recording, link, startRecording]);
+
+  // When the owner has been idle a while, say what is waiting for review (lib/reviewReminder.ts decides when).
+  const lastActivityRef = useRef(Date.now());
+  const lastReminderRef = useRef(0);
+  useEffect(() => {
+    const touch = () => {
+      lastActivityRef.current = Date.now();
+    };
+    window.addEventListener("mousemove", touch);
+    window.addEventListener("keydown", touch);
+    return () => {
+      window.removeEventListener("mousemove", touch);
+      window.removeEventListener("keydown", touch);
+    };
+  }, []);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const busy = recording || voice !== "idle" || task.status === "running" || Boolean(confirmation) || link !== "open";
+      if (!shouldRemindReview({ now: Date.now(), lastActivity: lastActivityRef.current, lastReminder: lastReminderRef.current, busy, silent: silentMode })) return;
+      lastReminderRef.current = Date.now();
+      void remindReview().catch(() => {});
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [recording, voice, task.status, confirmation, link, silentMode]);
+
+  const answerContactQuestion = useCallback(
+    (save: boolean) => {
+      listenForContactRef.current = null;
+      setContactQuestion(null);
+      void api
+        .post("/contacts/suggestion", { save })
+        .then((res) => {
+          const text = String((res.data?.data ?? res.data)?.text ?? "");
+          if (text) toast.push(save ? "ok" : "info", text);
+        })
+        .catch(() => toast.push("error", "Could not answer the contact question"));
+    },
+    [toast],
+  );
 
   // Hands-free: talking over a spoken reply stops it, and the effect above then starts listening.
   useEffect(() => {
@@ -1642,6 +1904,12 @@ export function NexusProvider({ children }: { children: ReactNode }) {
         let speechStartAt = 0;
         let lastVoiceAt = 0;
         let transcribing = false;
+        // 23 Dec: music and room noise started a "Hey Ultron" check every few seconds (dozens of
+        // "no speech" in 7 minutes, each costing the backend ~5 s of Whisper). So: the room's own noise
+        // level is learned, a burst must last WAKE_MIN_BURST_MS, and after an empty result it waits longer.
+        let noiseFloor = 0.03;
+        let quietUntil = 0;
+        let emptyInARow = 0;
 
         const beginBurst = () => {
           if (activeRec || transcribing || cancelled || triggered) return;
@@ -1654,7 +1922,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
           r.onstop = async () => {
             activeRec = null;
             const dur = Date.now() - speechStartAt;
-            if (cancelled || triggered || dur < 320 || chunks.length === 0) return;
+            if (cancelled || triggered || dur < WAKE_MIN_BURST_MS || chunks.length === 0) return;
             transcribing = true;
             try {
               const blob = new Blob(chunks, { type: mime });
@@ -1671,8 +1939,13 @@ export function NexusProvider({ children }: { children: ReactNode }) {
               if (resp.ok) {
                 const body = (await resp.json()) as { data?: { transcript?: string }; transcript?: string };
                 const text = String(body?.data?.transcript ?? body?.transcript ?? "").trim();
-                if (text) triggerWake(text);
+                if (text && triggerWake(text)) emptyInARow = 0;
+                else emptyInARow += 1;
+              } else {
+                emptyInARow += 1;
               }
+              // Noise, not "Hey Ultron": 2 s, 4 s, 8 s ... up to 20 s before the next check.
+              if (emptyInARow > 0) quietUntil = Date.now() + Math.min(20000, 1000 * 2 ** emptyInARow);
             } catch {
               /* ignore transient wake STT errors */
             } finally {
@@ -1689,7 +1962,9 @@ export function NexusProvider({ children }: { children: ReactNode }) {
           for (const v of buf) sum += ((v - 128) / 128) ** 2;
           const levelNow = Math.min(1, Math.sqrt(sum / buf.length) * 3);
           const now = Date.now();
-          if (levelNow >= 0.085) {
+          if (!speaking) noiseFloor = noiseFloor * 0.97 + levelNow * 0.03;
+          const wakeThreshold = Math.max(0.085, noiseFloor * 2.5);
+          if (levelNow >= wakeThreshold && now >= quietUntil) {
             lastVoiceAt = now;
             if (!speaking) {
               speaking = true;
@@ -1868,7 +2143,8 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       confirmation, workflows, log, activeLinks, desktopReady: isTauri(),
       viewerState, stopRemoteViewing,
       silentMode, setSilentMode, handsFreeMode, setHandsFreeMode, wakeWordEnabled, setWakeWordEnabled, wakeWordListening, backgroundMode, setBackgroundMode, interruptSpeech, dispatchTextCommand,
-      reconnect, startRecording, stopRecording, stopOnSilence, runTask, answerClarification, decide, refreshWorkflows,
+      reconnect, startRecording, stopRecording, stopOnSilence, runTask, answerClarification, answerOpenQuestion, decide, refreshWorkflows,
+      contactQuestion, answerContactQuestion,
       abortTask,
       dismissTask: () => {
         setTask(IDLE_TASK);
@@ -1889,7 +2165,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       pipelineMetrics,
     }),
     [link, linkError, voice, recording, level, transcript, turns, task, live, clarification, confirmation,
-      workflows, log, activeLinks, viewerState, stopRemoteViewing, silentMode, handsFreeMode, wakeWordEnabled, wakeWordListening, backgroundMode, setBackgroundMode, fallbackNotice, ambientBriefing, engineWarmup, activePipelineTaskId, activePipelineTaskType, pipelineNodes, pipelineEvents, pipelineMetrics, interruptSpeech, dispatchTextCommand, reconnect, startRecording, stopRecording, stopOnSilence, runTask, answerClarification, decide, refreshWorkflows, abortTask, dismissAmbientBriefing],
+      workflows, log, activeLinks, viewerState, stopRemoteViewing, silentMode, handsFreeMode, wakeWordEnabled, wakeWordListening, backgroundMode, setBackgroundMode, fallbackNotice, ambientBriefing, engineWarmup, activePipelineTaskId, activePipelineTaskType, pipelineNodes, pipelineEvents, pipelineMetrics, interruptSpeech, dispatchTextCommand, reconnect, startRecording, stopRecording, stopOnSilence, runTask, answerClarification, answerOpenQuestion, decide, refreshWorkflows, abortTask, dismissAmbientBriefing, contactQuestion, answerContactQuestion],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

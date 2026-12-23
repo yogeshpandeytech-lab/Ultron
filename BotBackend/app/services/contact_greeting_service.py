@@ -196,7 +196,12 @@ async def send_direct_email(
         }
 
     svc = email_service or get_send_email_service()
-    await svc.send(to=clean_to, subject=clean_subject, body=clean_body, is_html=False)
+    # Same HTML layout as every other mail (templates/emails/base.html); each line of the text is one paragraph
+    # (HTML would join plain line breaks into one long line).
+    from app.services.on_behalf import sign
+
+    paragraphs = [line.strip() for line in sign(clean_body).splitlines() if line.strip()]
+    await svc.send_template(to=clean_to, subject=clean_subject, title=clean_subject, body_lines=paragraphs)
     logger.info(
         "Direct email dispatched via provider=%s subject_len=%d body_len=%d",
         settings.EMAIL_PROVIDER,
@@ -211,6 +216,31 @@ async def send_direct_email(
         "to_masked": mask_email(clean_to),
         "subject": clean_subject,
     }
+
+
+async def _audit_greeting_email(contact_id: int, session: AsyncSession | None) -> None:
+    """Note the sent greeting in client.memory_audit_logs. Never raises: the mail has already gone out.
+
+    The table only allows action READ / WRITE / DELETE (migration 20261104), so a sent greeting is a WRITE
+    on entity "greeting_email". Before 23 Dec this wrote action "GREETING_EMAIL": the database refused it,
+    the app showed an error for a mail that was sent, and the owner sent it again.
+    """
+    entry = MemoryAuditLog(action="WRITE", entity="greeting_email", entity_id=str(contact_id))
+    try:
+        if session is not None:
+            session.add(entry)
+            await session.commit()
+        else:
+            async with SessionMaker() as db:
+                db.add(entry)
+                await db.commit()
+    except Exception as exc:
+        logger.warning("Greeting email sent, but its audit entry was not saved: %s", type(exc).__name__)
+        if session is not None:
+            try:
+                await session.rollback()
+            except Exception:
+                pass
 
 
 async def send_greeting_for_contact(
@@ -260,13 +290,7 @@ async def send_greeting_for_contact(
             )
             if not res.get("ok"):
                 return res
-            if session is not None:
-                session.add(MemoryAuditLog(action="GREETING_EMAIL", entity="contact", entity_id=str(cid)))
-                await session.commit()
-            else:
-                async with SessionMaker() as db:
-                    db.add(MemoryAuditLog(action="GREETING_EMAIL", entity="contact", entity_id=str(cid)))
-                    await db.commit()
+            await _audit_greeting_email(cid, session)
             logger.info("Sent email greeting contact_id=%d body_len=%d", cid, len(final_body))
             return {
                 "ok": True,

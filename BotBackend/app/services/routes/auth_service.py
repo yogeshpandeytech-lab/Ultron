@@ -33,6 +33,7 @@ _fallback_lockouts: dict[str, tuple[int, float]] = {}
 _fallback_reset_tokens: dict[str, tuple[int, float]] = {}
 # In-memory fallback OTPs: email -> (otp_code, expires_at)
 _fallback_otps: dict[str, tuple[str, float]] = {}
+_fallback_clearances: dict[str, float] = {}  # email -> expiry, when Redis is down
 
 
 class AuthService:
@@ -201,6 +202,7 @@ class AuthService:
             stored_otp = await redis.get(key)
             if stored_otp and stored_otp == otp.strip():
                 await redis.delete(key)
+                await self._grant_otp_clearance(norm_email)
                 return True
         except Exception:
             pass
@@ -208,10 +210,32 @@ class AuthService:
             code, exp = _fallback_otps[norm_email]
             if time.time() <= exp and code == otp.strip():
                 _fallback_otps.pop(norm_email, None)
+                await self._grant_otp_clearance(norm_email)
                 return True
         return False
 
+    # A correct OTP allows ONE password change for that email within 10 minutes. Without this, /UpdatePassword
+    # changed anyone's password from just an email address.
+    _OTP_CLEARANCE_SECONDS = 600
+
+    async def _grant_otp_clearance(self, norm_email: str) -> None:
+        try:
+            await get_redis().set(f"auth:otp_ok:{norm_email}", "1", ex=self._OTP_CLEARANCE_SECONDS)
+        except Exception:
+            _fallback_clearances[norm_email] = time.time() + self._OTP_CLEARANCE_SECONDS
+
+    async def _take_otp_clearance(self, norm_email: str) -> bool:
+        try:
+            if await get_redis().delete(f"auth:otp_ok:{norm_email}"):
+                return True
+        except Exception:
+            pass
+        expires = _fallback_clearances.pop(norm_email, 0)
+        return time.time() <= expires
+
     async def update_password_direct(self, *, email: str, new_password: str) -> User:
+        if not await self._take_otp_clearance(email.lower().strip()):
+            raise AuthError("Verify the OTP sent to this email first")
         user = await self._users.get_by_email(email)
         if user is None:
             raise AuthError("User not found")

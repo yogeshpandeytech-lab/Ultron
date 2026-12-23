@@ -2,6 +2,8 @@ import asyncio
 import json
 import logging
 import re
+from app.services import task_followup
+from app.services.routes.google_question import asks_about_google_data as _asks_about_google_data
 from collections.abc import Awaitable, Callable
 from datetime import date
 
@@ -55,6 +57,82 @@ _QUERY_LIST_PATTERN = re.compile(
 )
 
 
+from app.services import live_memory
+from app.services.live_memory import remember
+
+def _plugin_named_in(query: str) -> bool:
+    """True when the owner names a connected plugin ("fetch plugin se ..."): that is a tool job, not a
+    question for the documents, even if the intent classifier fails."""
+    try:
+        from app.services.mcp_manager import named_plugins
+
+        plugins = named_plugins(query)
+    except Exception as exc:
+        logger.warning("Could not check for a named plugin: %s: %s", type(exc).__name__, exc)
+        return False
+    if plugins:
+        logger.info("Owner named plugin(s) %s: running it as a task", ", ".join(plugins))
+    return bool(plugins)
+
+
+# Classifier answers that only mean "answer it in words"; a named plugin or a web address turns them into a tool job.
+# Safety and frustration categories are never overridden.
+_ANSWER_CATEGORIES = {None, "cantClassified", "General_QA", "Knowledge_RAG", "Web_Search", "Business_related", "SmallTalk"}
+
+_WEB_ADDRESS = re.compile(r"https?://\S+|\bwww\.\S+\.\S+", re.IGNORECASE)
+
+
+def _mentions_web_address(query: str) -> bool:
+    """A web address in a chat message means the page itself is wanted; the saved documents never hold it,
+    so it is a tool job (fetch / browser) even when no plugin is named."""
+    return bool(_WEB_ADDRESS.search(query or ""))
+
+
+# Something on this computer to make or open: a file, a folder or an app, with a verb that acts on it.
+_COMPUTER_THING = re.compile(
+    r"\b(?:file|folder|notepad|excel|word|powerpoint|calculator|explorer|pdf)\b|\.(?:txt|docx?|xlsx?|pdf|csv)\b",
+    re.IGNORECASE,
+)
+_ACT_ON_IT = re.compile(
+    r"\b(?:save|create|make|write|open|launch|bana(?:o|do|na)?|likh(?:o|do)?|khol(?:o|do|na)?|rakh(?:o|do)?)\b",
+    re.IGNORECASE,
+)
+
+_HOW_TO_QUESTION = re.compile(
+    r"\b(?:kaise|kese|kyun|kya hota|kya hai|how (?:to|do|does|can)|what is|why)\b",
+    re.IGNORECASE,
+)
+
+
+def _asks_for_desktop_action(query: str) -> bool:
+    """"...summary ko file mein save karo, phir Notepad mein kholo": the answer alone does not finish it, so it
+    goes to the task loop, which can search the web and then write and open the file."""
+    text = query or ""
+    if _HOW_TO_QUESTION.search(text):
+        return False  # "python mein file kaise open karte hain?" wants an explanation, not an action
+    return bool(_COMPUTER_THING.search(text) and _ACT_ON_IT.search(text))
+
+
+# Tasks started from chat that wait for the owner: their outcome goes back into the chat thread.
+CHAT_STARTED_PLANS: dict[str, str] = {}
+
+
+async def post_outcome_to_chat(plan_id: str, outcome: dict) -> None:
+    """After an approval or answer in the app, show what happened in the chat that started the task."""
+    user_id = CHAT_STARTED_PLANS.pop(str(plan_id), None)
+    if user_id is None or not isinstance(outcome, dict):
+        return
+    text = str(outcome.get("message") or outcome.get("summary") or outcome.get("facts_message") or "").strip()
+    if not text:
+        return
+    try:
+        from app.communication.websocket_manager import websocket_manager
+
+        await websocket_manager.send_to_user(user_id, {"type": "result", "data": {"answer": text}}, channel="chat")
+    except Exception as exc:
+        logger.warning("Could not post the task outcome to chat: %s", type(exc).__name__)
+
+
 class ChatService:
     """
     Orchestrates the full chat pipeline:
@@ -90,7 +168,27 @@ class ChatService:
         self.memory_service = DeterministicContactMemoryService()
         self.nexus_orchestrator = nexus_orchestrator
 
-    async def _execute_desktop_task(self, *, user_id: str, query: str) -> dict:
+    @staticmethod
+    async def _send_task_event_to_app(user_id: str, res: dict) -> None:
+        """The app follows a task on its nexus channel, but a task started from chat returns its events to
+        the chat only. Send them to the app too: a waiting task needs the app's Approve/answer box, and a
+        finished one must clear the app's "Task in progress" bar."""
+        event_type = str(res.get("type") or "")
+        if not event_type.startswith("nexus.task."):
+            return
+        if event_type in ("nexus.task.waiting_confirmation", "nexus.task.clarification") and res.get("plan_id"):
+            CHAT_STARTED_PLANS[str(res["plan_id"])] = str(user_id)
+        try:
+            from app.communication.websocket_manager import websocket_manager
+            from app.services import approval_voice
+
+            question = approval_voice.prepare(res)  # waiting for approval: ask aloud too, then listen
+            await websocket_manager.send_to_user(str(user_id), res, channel="nexus")
+            await approval_voice.speak(str(user_id), question)
+        except Exception as exc:
+            logger.warning("Could not send the chat task's event to the app: %s", type(exc).__name__)
+
+    async def _execute_desktop_task(self, *, user_id: str, query: str, speak_result: bool = True) -> dict:
         """Invoke NexusOrchestrator for Desktop_Task intents with clean structured fallback."""
         orchestrator = self.nexus_orchestrator
         if orchestrator is None:
@@ -105,6 +203,14 @@ class ChatService:
             try:
                 res = await orchestrator.plan_and_execute_task(user_id=user_id, query=query)
                 if isinstance(res, dict):
+                    task_followup.remember_task(user_id, query, res)  # so "retry" / "send it" can continue it
+                    if speak_result:
+                        from app.services import task_voice
+
+                        # A short spoken "ho gaya" / "nahi ho paaya, wajah ..." for a task typed in chat.
+                        asyncio.create_task(task_voice.say_result(query.split(task_followup.FOLLOW_UP_MARK)[0], res))
+                    await self._send_task_event_to_app(user_id, res)
+                    await remember(user_id, "chat", query, res)
                     return res
             except Exception as exc:
                 logger.warning("Desktop_Task execution via NexusOrchestrator failed: %s", type(exc).__name__)
@@ -167,6 +273,7 @@ class ChatService:
         conversation_id: str | None = None,
         status_callback: StatusCallback | None = None,
         image_base64: str | None = None,
+        reply_is_spoken: bool = False,  # a voice turn speaks its whole reply itself: no extra spoken result line
     ) -> TurnResponse:
         clean_query, spans = mask_secrets(query)
         masking_note = describe_masking(spans) if spans else None
@@ -253,6 +360,14 @@ class ChatService:
             await self._emit_status(status_callback, "received", "I received your message. Let me look into that.")
             logger.info("user query arrived (length=%d)", len(query))
 
+            # ULTRON asked "save Neeraj as a contact?": a typed yes/no answers that, nothing else runs.
+            from app.services.contact_learner import answer_contact_question
+
+            contact_reply = await answer_contact_question(user_id, query)
+            if contact_reply is not None:
+                self._dispatch_background_persist(memory_key, user_id, query, contact_reply)
+                return TurnResponse(masking_note=masking_note, query=query, translated_query=query, answer=contact_reply)
+
             # ----------------------------------------------------
             # Prefetch history & summary from Redis concurrently with classification
             # ----------------------------------------------------
@@ -295,6 +410,15 @@ class ChatService:
                     conversation_id=conversation_id,
                 )
                 detected_category = category.get("category") if category else None
+                if detected_category in _ANSWER_CATEGORIES and (
+                    _plugin_named_in(query)
+                    or _mentions_web_address(query)
+                    or _asks_for_desktop_action(query)
+                    or _asks_about_google_data(query)
+                    # "wahi dobara karo", "maine pehle kya kaha tha": the task loop reads the live memory.
+                    or live_memory.refers_to_earlier(query)
+                ):
+                    detected_category = "Desktop_Task"
                 translated_query = category.get("translated_query") or query
                 trans_query = translated_query
 
@@ -311,6 +435,28 @@ class ChatService:
                     overall_pct=42,
                 )
 
+                if live_memory.asks_about_earlier(query):
+                    # Answered from the live memory itself: exact requests and local times, no model guessing.
+                    earlier = await live_memory.recent(user_id, limit=60)
+                    reply_msg = live_memory.describe_recent(earlier, live_memory.wanted_count(query))
+                    self._dispatch_background_persist(memory_key, user_id, query, reply_msg)
+                    await remember(user_id, "chat", query, reply_msg)
+                    return TurnResponse(
+                        masking_note=masking_note,
+                        query=query,
+                        translated_query=translated_query,
+                        rewritten_query=None,
+                        answer=reply_msg,
+                        chunks=None,
+                    )
+
+                task_query = query  # what the PC task gets; the chat keeps showing the owner's own words
+                follow_up = task_followup.follow_up_goal(user_id, query)
+                if follow_up:
+                    # "retry", "send message" right after an unfinished task: continue that task, not RAG.
+                    logger.info("Short follow-up continues the owner's unfinished task")
+                    detected_category, task_query = "Desktop_Task", follow_up
+
                 if detected_category == "Desktop_Task":
                     await emit_pipeline_stage(
                         user_id=str(user_id),
@@ -325,7 +471,7 @@ class ChatService:
                         overall_pct=70,
                     )
                     await self._emit_status(status_callback, "desktop_task", "Routing desktop action to NEXUS orchestrator...")
-                    desktop_res = await self._execute_desktop_task(user_id=str(user_id), query=query)
+                    desktop_res = await self._execute_desktop_task(user_id=str(user_id), query=task_query, speak_result=not reply_is_spoken)
                     reply_msg = str(
                         desktop_res.get("summary")
                         or desktop_res.get("message")
@@ -660,6 +806,7 @@ class ChatService:
 
             # Persist turns in background - does NOT delay user response
             self._dispatch_background_persist(memory_key, user_id, query, result["answer"])
+            await remember(user_id, "chat", query, result["answer"])
 
             logger.info("response sent back", extra={"user_id": user_id})
             await emit_pipeline_stage(
@@ -842,7 +989,7 @@ class ChatService:
                 ),
                 title="New Lead Captured",
                 greeting="Hi Team,",
-                body_lines=[lead.get("email_body") or "A new lead was captured from the chatbot."],
+                body_lines=[lead.get("email_body") or f"A new lead was captured by {settings.ASSISTANT_NAME}."],
                 highlight_items=None,
                 button_text=button_text,
                 button_url=button_url,

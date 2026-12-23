@@ -94,6 +94,11 @@ async def lifespan(app: FastAPI):
     _background_tasks.add(ollama_task)
     ollama_task.add_done_callback(_background_tasks.discard)
 
+    from app.services.redis_keeper import keep_redis_running
+    redis_task = asyncio.create_task(keep_redis_running())
+    _background_tasks.add(redis_task)
+    redis_task.add_done_callback(_background_tasks.discard)
+
     from app.services.laptop_watch import watch_windows
     watch_task = asyncio.create_task(watch_windows())
     _background_tasks.add(watch_task)
@@ -109,13 +114,26 @@ async def lifespan(app: FastAPI):
     _background_tasks.add(contact_reminder_task)
     contact_reminder_task.add_done_callback(_background_tasks.discard)
 
+    from app.services.scheduled_task_runner import watch_scheduled_tasks
+    scheduled_task = asyncio.create_task(watch_scheduled_tasks())
+    _background_tasks.add(scheduled_task)
+    scheduled_task.add_done_callback(_background_tasks.discard)
+
+    from app.services.gmail_watcher import watch_gmail
+    gmail_task = asyncio.create_task(watch_gmail())
+    _background_tasks.add(gmail_task)
+    gmail_task.add_done_callback(_background_tasks.discard)
+
     yield
 
     # Shutdown: close pools/clients gracefully
     ollama_task.cancel()
+    redis_task.cancel()
     watch_task.cancel()
     window_events.stop()
     notif_task.cancel()
     ambient_task.cancel()
     contact_reminder_task.cancel()
+    scheduled_task.cancel()
+    gmail_task.cancel()
     await close_qdrant_client()

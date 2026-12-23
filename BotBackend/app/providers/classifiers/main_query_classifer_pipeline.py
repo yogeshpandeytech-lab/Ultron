@@ -74,16 +74,20 @@ class MainQueryClassifierPipeline:
 
         # 2. Abuse Detection + Emotion Detection in Parallel
         await self._emit_status(status_callback, "safety_check", "Checking that I can safely help with this.")
-        self.logger.info(f"Processing query safety & emotion in parallel for query: {query}")
+        self.logger.info("Processing query safety & emotion in parallel (length=%d)", len(query or ""))  # never the text
 
-        try:
-            abuse_task = asyncio.to_thread(self.abuse_detection_model.predict, query)
-            emotion_task = self.emotion_detection.run(query)
-
-            abuse_result, emotion_result = await asyncio.gather(abuse_task, emotion_task)
-        except Exception as e:
-            self.logger.error(f"Error occurred during parallel safety/emotion processing: {e}")
-            raise ProviderError("Safety or emotion detection failed") from e
+        abuse_result, emotion_result = await asyncio.gather(
+            asyncio.to_thread(self.abuse_detection_model.predict, query),
+            self.emotion_detection.run(query),
+            return_exceptions=True,
+        )
+        if isinstance(abuse_result, BaseException):
+            self.logger.error(f"Safety check failed: {abuse_result}")
+            raise ProviderError("Safety or emotion detection failed") from abuse_result
+        if isinstance(emotion_result, BaseException):
+            # The mood is only a hint for the reply's tone; a failed guess must not stop the request.
+            self.logger.warning(f"Emotion detection failed, treating the message as neutral: {type(emotion_result).__name__}")
+            emotion_result = {"emotion": "neutral", "translated_text": query}
 
         # Check safety outcome
         if not abuse_result.is_safe:
@@ -129,11 +133,17 @@ class MainQueryClassifierPipeline:
         # 3. Intent Classification
         try:
             await self._emit_status(status_callback, "intent_analysis", "Identifying the best way to help you.")
-            self.logger.info(f"Processing query intent: {query} for user_id: {user_id}")
+            self.logger.info("Processing query intent for user_id: %s", user_id)  # never the text
             
             # Use pre-fetched history if provided, otherwise fetch once
             active_history = chat_history if chat_history is not None else await self._get_chat_history(memory_key)
-            prompt = self.prompt_factory.get_prompt("intent_detection")
+            from app.services.mcp_manager import connected_tools_summary
+
+            try:
+                tools_summary = connected_tools_summary()
+            except Exception:  # the plugin list is a hint; classifying goes on without it
+                tools_summary = ""
+            prompt = self.prompt_factory.get_prompt("intent_detection", tools_summary=tools_summary)
             message = self.prompt_builder.build_prompt(
                 system_prompt=prompt,
                 user_query=query,
@@ -154,11 +164,13 @@ class MainQueryClassifierPipeline:
             self.logger.error(f"Error occurred while classifying intent: {e}")
             intent_result = ClassificationResult(category="cantClassified", score=0.0, message="Intent classification failed.")
 
-        if intent_result.category == "cantClassified":
+        # A small fallback model once called a clear 300-character order "Gibberish" and the owner got "Error 400".
+        # When the wording is plainly an order to the PC, that wins over "no category" and "Gibberish".
+        if intent_result.category in ("cantClassified", "Gibberish"):
             from app.nexus.application.fast_router import is_pc_order
 
             if is_pc_order(query):
-                self.logger.info("Intent model gave no category; the wording is an order to the PC.")
+                self.logger.info("Intent model said %s; the wording is an order to the PC.", intent_result.category)
                 intent_result.category = "Desktop_Task"
 
         # 4. Routing based on Intent Category

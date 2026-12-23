@@ -15,6 +15,7 @@ import { fetchHistory } from "../api/chat";
 import { session } from "../lib/session";
 import { createUUID } from "../lib/id.ts";
 import { cleanDisplayText } from "../lib/text";
+import { resetExecutionAbort } from "../desktop/executor.ts";
 import {
   type ChatMessage,
   type ChatMedia,
@@ -395,6 +396,9 @@ function useChatController(): ChatContextValue {
       const userId = session.userId;
       if (!userId) return false;
 
+      // A new request from the owner ends an earlier emergency STOP, as the task bar and voice already do;
+      // otherwise every desktop step this chat message starts would be dropped.
+      resetExecutionAbort();
       const sid = activeSessionIdRef.current;
       inflightSessionRef.current = sid;
       pushToSessionRef.current(sid, { role: "user", text: query, image: image?.preview });

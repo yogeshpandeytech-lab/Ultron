@@ -90,6 +90,9 @@ class DeterministicMemoryClassifier:
     ]
 
     # Remember Patterns
+    _OCCASION_RE = re.compile(r"birthday|anniversary|saalgirah|janamdin|janmdin|bday")
+    _FILE_TASK_RE = re.compile(r"\bfile\b|\bfolder\b|\.txt\b|\.docx?\b|\.pdf\b|notepad|documents|desktop par|desktop pe")
+
     REMEMBER_KEYWORDS = [
         "yaad rakh", "yaad rakhna", "yaad rakho", "remember", "save",
         "save kar", "save karo", "save kar lo", "save kar do", "store",
@@ -136,6 +139,12 @@ class DeterministicMemoryClassifier:
         if is_remember or ("birthday" in lower and any(w in lower for w in ["hai", "is", "ko", "on"])):
             name, event_type = cls._extract_name_and_event(clean)
             date_res = parse_date_string(clean)
+            # "save"/"note"/"store" also appear in desktop tasks ("...file mein save karo"). Only a birthday or
+            # anniversary, or a date, makes it a contact memory; file and app words never do.
+            about_an_occasion = bool(cls._OCCASION_RE.search(lower)) or date_res is not None
+            about_files = bool(cls._FILE_TASK_RE.search(lower))
+            if not about_an_occasion or about_files:
+                return None
 
             if name:
                 if date_res:

@@ -171,8 +171,12 @@ class NexusPlanner:
         learned_rules = get_operator_rules_service().format_rules_for_prompt()
         rules_block = f"\n\n{learned_rules}" if learned_rules else ""
 
+        from app.nexus.application.prompt_budget import date_and_home_line
+
         return (
             NEXUS_CONTROL_SYSTEM_PROMPT
+            + "\n\nTHIS PC:\n"
+            + date_and_home_line()
             + rules_block
             + "\n\n"
             + "Available actions:\n"

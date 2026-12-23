@@ -30,6 +30,7 @@ class TaskCreateRequest(BaseModel):
     due_date: str | None = Field(default=None, description="YYYY-MM-DD")
     due_time: str | None = Field(default=None, description="HH:MM")
     recurrence: RecurrenceType = Field(default="none")
+    auto_run: bool = Field(default=False, description="ULTRON does the task by itself at its time")
 
 
 class TaskUpdateRequest(BaseModel):
@@ -41,6 +42,7 @@ class TaskUpdateRequest(BaseModel):
     due_date: str | None = Field(default=None, description="YYYY-MM-DD")
     due_time: str | None = Field(default=None, description="HH:MM")
     recurrence: RecurrenceType | None = Field(default=None)
+    auto_run: bool | None = Field(default=None)
     completed: bool | None = Field(default=None)
     completed_for_date: bool | None = Field(default=None)
     target_date: str | None = Field(default=None, description="YYYY-MM-DD for recurring completion")
@@ -63,7 +65,7 @@ async def list_tasks(
 @router.post("/tasks", status_code=status.HTTP_201_CREATED)
 async def create_task(
     payload: TaskCreateRequest,
-    _user: dict[str, Any] = OrganizerUserDep,
+    user: dict[str, Any] = OrganizerUserDep,
     service: OrganizerService = Depends(get_organizer_service),
 ) -> dict[str, Any]:
     try:
@@ -74,6 +76,8 @@ async def create_task(
             due_date=payload.due_date,
             due_time=payload.due_time,
             recurrence=payload.recurrence,
+            user_id=user["user_id"],
+            auto_run=payload.auto_run,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
@@ -85,7 +89,7 @@ async def update_task(
     task_id: str,
     payload: TaskUpdateRequest,
     date: str | None = Query(default=None, description="Optional YYYY-MM-DD for recurring completion"),
-    _user: dict[str, Any] = OrganizerUserDep,
+    user: dict[str, Any] = OrganizerUserDep,
     service: OrganizerService = Depends(get_organizer_service),
 ) -> dict[str, Any]:
     fields_set = payload.model_fields_set
@@ -111,6 +115,8 @@ async def update_task(
             target_date=effective_target_date,
             toggle_completion=payload.toggle_completion,
         )
+        if task is not None and payload.auto_run is not None:
+            task = service.set_auto_run(task_id, payload.auto_run, user_id=user["user_id"])
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 

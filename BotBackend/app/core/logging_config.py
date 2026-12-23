@@ -37,7 +37,17 @@ class _ExtraFormatter(logging.Formatter):
                   if k not in self._STANDARD_KEYS and k != "message"}
         if extras:
             base += " | " + " ".join(f"{k}={v!r}" for k, v in extras.items())
-        return base
+        return _redact_line(base)
+
+
+# Keys in URLs (?key=, &api_key=) and known key shapes, anywhere in the finished line, tracebacks included:
+# a failed request's error message carries its full URL, and a Gemini key once reached errors.log that way.
+_URL_SECRET = re.compile(r"((?:[?&](?:key|api_key|apikey|access_token|token)=))([^\s&'\"]+)", re.IGNORECASE)
+_KEY_SHAPES = re.compile(r"\b(?:AIza[\w\-]{30,}|AQ\.[\w\-]{30,}|gsk_\w{30,}|sk-[\w\-]{20,}|ghp_\w{30,})")
+
+
+def _redact_line(line: str) -> str:
+    return _KEY_SHAPES.sub("[REDACTED]", _URL_SECRET.sub(r"\1[REDACTED]", line))
 
 
 def _cleanup_old_logs() -> None:
@@ -127,6 +137,12 @@ def configure_logging() -> None:
     error_handler.addFilter(token_filter)
     logging.getLogger("uvicorn.access").addFilter(token_filter)
     logging.getLogger("uvicorn").addFilter(token_filter)
+    # A logger's filter does not run for records from its children, and uvicorn prints the
+    # WebSocket handshake line ("WebSocket /ws/nexus?access_token=...") on uvicorn.error.
+    logging.getLogger("uvicorn.error").addFilter(token_filter)
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        for handler in logging.getLogger(name).handlers:
+            handler.addFilter(token_filter)
 
     root = logging.getLogger()
     root.setLevel(logging.DEBUG if settings.DEBUG else logging.INFO)
@@ -135,7 +151,8 @@ def configure_logging() -> None:
     root.addHandler(file_handler)
     root.addHandler(error_handler)
 
-    for noisy in ("httpx", "httpcore", "urllib3", "sqlalchemy.engine"):
+    # Model client libraries log whole requests (the owner's messages) at DEBUG: keep them at WARNING.
+    for noisy in ("httpx", "httpcore", "urllib3", "sqlalchemy.engine", "groq", "openai", "anthropic", "google_genai"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
     logging.getLogger(__name__).info(

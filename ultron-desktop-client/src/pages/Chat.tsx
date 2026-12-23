@@ -12,7 +12,7 @@ import { errorMessage } from "../api/client";
 import { captureFrame } from "../desktop/executor";
 import { runScanLight } from "../desktop/uiScan";
 import { isTauri, openExternal } from "../lib/tauri";
-import { useNexus } from "../hooks/NexusProvider";
+import { useNexus, type TaskState } from "../hooks/NexusProvider";
 import { classifyUltronInput, SMART_PROMPTS } from "../lib/smartRouter";
 import { isLocalSttSupported, startLocalRecognition } from "../lib/localStt";
 import { session } from "../lib/session";
@@ -168,6 +168,17 @@ function Bubble({ m, onSend, onPreviewImage }: { m: ChatMessage; onSend?: (text:
 }
 
 /** Claude-style Chat Interface: isolated multi-session left sidebar with full-chat topic headings, RAG/Web chat, and smart task routing. */
+/** The step or thought ULTRON is on right now, cut short to one line (empty when no task runs). */
+function liveThought(task: TaskState): string {
+  if (task.status !== "running") return "";
+  const last = task.thinking?.[task.thinking.length - 1];
+  const text = (last?.text || task.step || "").replace(/\s+/g, " ").trim();
+  if (!text) return "";
+  const what = last?.action ? `${last.action}: ` : "";
+  const line = what + text;
+  return line.length > 140 ? `${line.slice(0, 137)}...` : line;
+}
+
 export function Chat() {
   const chat = useChat();
   const nexus = useNexus();
@@ -298,6 +309,12 @@ export function Chat() {
         }
         return true;
       }
+    }
+    // ULTRON asked how to go on with a task: this message is the answer, not a new question.
+    if (!img && nexus.answerOpenQuestion(trimmed)) {
+      chat.pushNotice("user", trimmed);
+      chat.pushNotice("assistant", "Aapki baat chalu kaam mein jod di. Wahin se aage badh raha hoon.");
+      return true;
     }
     return chat.send(raw, img ?? undefined);
   };
@@ -617,12 +634,13 @@ export function Chat() {
               ))}
             </div>
           ))}
-          {chat.busy && (
+          {(chat.busy || nexus.task.status === "running") && (
             <div className="msg assistant">
               <div className="avatar">U</div>
               <div className="bubble assistant pending">
                 <span className="dots"><i /><i /><i /></span>
-                {chat.progress}
+                {/* Only the current step or thought, replaced by the next; the final answer is the only line that stays. */}
+                {liveThought(nexus.task) || chat.progress}
               </div>
             </div>
           )}

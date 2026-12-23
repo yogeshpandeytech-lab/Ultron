@@ -127,7 +127,7 @@ async def test_greeting_never_fakes_telemetry_completion_and_completes_on_email_
 
     # Now operator confirms sending via Email in clarification reply -> sends real email via EmailService
     mock_email_svc = MagicMock()
-    mock_email_svc.send = AsyncMock()
+    mock_email_svc.send_template = AsyncMock()  # every mail goes through the HTML template
     fake_session = MagicMock()
     fake_session.add = MagicMock()
     fake_session.commit = AsyncMock()
@@ -156,11 +156,12 @@ async def test_greeting_never_fakes_telemetry_completion_and_completes_on_email_
             )
 
     assert completed["type"] == "nexus.task.completed"
-    mock_email_svc.send.assert_awaited_once()
-    send_kw = mock_email_svc.send.call_args.kwargs
+    mock_email_svc.send_template.assert_awaited_once()
+    send_kw = mock_email_svc.send_template.call_args.kwargs
     assert send_kw["to"] == "raxion.secret.canary@example.com"
     assert "Happy Birthday, Rajendra!" == send_kw["subject"]
-    assert "Happy birthday Rajendra!" in send_kw["body"]
+    assert any("Happy birthday Rajendra!" in line for line in send_kw["body_lines"])
+    assert "ULTRON" in send_kw["body_lines"][-1]  # says who sent it (services/on_behalf.py)
     # Zero PII in logs during email greeting dispatch
     assert "raxion.secret.canary@example.com" not in caplog.text
 
@@ -346,7 +347,7 @@ async def test_react_loop_never_fakes_completed_when_max_steps_reached_or_all_fa
     )
     assert res["type"] == "nexus.task.failed"
     assert res["status"] == "failed"
-    assert "Task NOT completed" in res["summary"]
+    assert "Kaam poora nahi hua" in res["summary"]
     assert "Completed 3 ReAct step(s)" not in res["summary"]
     assert res.get("recorded_macro_id") is None
 
@@ -491,3 +492,20 @@ def test_contact_lookup_alone_is_not_proof_that_an_email_was_sent() -> None:
     assert _missing_evidence(goal, [{"action": "contacts.lookup"}]) == "sending"
     assert _missing_evidence(goal, [{"action": "contacts.lookup"}, {"action": "contacts.send_greeting"}]) is None
     assert _missing_evidence(goal, [{"action": "email.send"}]) is None
+
+
+def test_greeting_audit_uses_an_allowed_action_and_never_raises():
+    """client.memory_audit_logs only allows READ / WRITE / DELETE; a refused audit row must not undo a sent mail."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.services.contact_greeting_service import _audit_greeting_email
+
+    session = MagicMock()
+    session.commit = AsyncMock(side_effect=RuntimeError("IntegrityError"))
+    session.rollback = AsyncMock()
+    asyncio.run(_audit_greeting_email(10, session))  # no exception
+    row = session.add.call_args[0][0]
+    assert row.action in {"READ", "WRITE", "DELETE"}
+    assert row.entity == "greeting_email"
+    session.rollback.assert_awaited_once()

@@ -86,6 +86,29 @@ def _join(segments: Any, stop: Event) -> str:
     return " ".join(words).strip()
 
 
+
+# Below this loudness (0..1) the recording holds no sound at all, not just no words.
+SILENT_PEAK = 0.003
+SILENT_MIC_MESSAGE = (
+    "The microphone sent only silence. Check that the right mic is selected and not muted: "
+    "a Bluetooth headset in music mode sends silence."
+)
+
+
+def _is_silent(audio_bytes: bytes) -> bool:
+    """True when the recording is pure silence, which means the mic is off, muted or the wrong one."""
+    try:
+        import io
+
+        from faster_whisper.audio import decode_audio
+
+        samples = decode_audio(io.BytesIO(audio_bytes))
+        peak = float(abs(samples).max()) if len(samples) else 0.0
+    except Exception:
+        return False  # cannot tell; keep the usual "no speech" message
+    logger.info("Recording peak level %.4f", peak)
+    return peak < SILENT_PEAK
+
 class LocalWhisperSTTProvider:
     """Transcribes complete microphone turns with a locally hosted Whisper model."""
 
@@ -253,6 +276,8 @@ class LocalWhisperSTTProvider:
             raise ProviderResponseError("The local model could not make out the words.")
 
         if not transcript:
+            if _is_silent(audio_bytes):
+                raise NoSpeechDetectedError(SILENT_MIC_MESSAGE)
             raise NoSpeechDetectedError("No speech was detected. Please try speaking again.")
 
         return {

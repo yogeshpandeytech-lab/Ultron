@@ -129,15 +129,19 @@ describeLive("ULTRON real functions through the UI", () => {
       call("GET", "/organizer/tasks").then((r) => expect(JSON.stringify(r.body)).not.to.contain(title));
     });
 
-    it("Auto-Run switch is remembered after reload", () => {
+    it("A task's auto-run switch is saved on the backend, and its results open under it", () => {
+      const title = `Cypress auto-run ${Date.now()}`;
       open("/tasks");
-      cy.contains("button", /Auto-Run (ON|OFF)/).then(($b) => {
-        const wasOn = $b.text().includes("ON");
-        cy.wrap($b).click();
-        cy.reload();
-        cy.contains("button", wasOn ? "Auto-Run OFF" : "Auto-Run ON").click();
-        cy.contains("button", wasOn ? "Auto-Run ON" : "Auto-Run OFF").should("be.visible");
-      });
+      cy.get('input[placeholder*="standup"]').type(title);
+      cy.contains("button", "Add Task").click();
+      cy.get(`[aria-label="Auto run ${title}"]`).click();
+      cy.contains(`ULTRON will do "${title}" at its time`).should("be.visible");
+      cy.reload();
+      cy.contains(title).parents(".task-item-row").contains("Auto").should("be.visible");
+      cy.get(`[aria-label="Results of ${title}"]`).click();
+      cy.contains("ULTRON has not run this yet.").should("be.visible");
+      cy.get(`[aria-label="Delete ${title}"]`).click();
+      cy.contains(title).should("not.exist");
     });
 
     it("Run hands the task to ULTRON, which really does it", () => {

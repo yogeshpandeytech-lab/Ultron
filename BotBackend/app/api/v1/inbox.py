@@ -4,6 +4,8 @@ Inbox & Smart Reply Drafts API routes.
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
@@ -14,6 +16,7 @@ from app.services.notification_drafts import (
     set_draft_status,
     update_draft_text,
 )
+from app.services.notification_source import open_exact_path, reply_task
 
 router = APIRouter(prefix="/inbox", tags=["inbox"])
 
@@ -55,14 +58,9 @@ async def approve_and_send_draft(draft_id: str, body: ApproveAndSendRequest, use
     updated = set_draft_status(draft_id, "sent")
     if not updated:
         raise HTTPException(status_code=404, detail="Draft not found")
-    return {
-        "status": "approved",
-        "draft": updated,
-        "recommended_task": (
-            f"Open {updated.get('app', 'App')}, find chat or message from \"{updated.get('sender', '')}\", "
-            f"type and send this reply: {updated.get('draft_reply', '')}"
-        ),
-    }
+    # First go back to the exact place the notification came from; the task holds the other ways.
+    opened = await asyncio.to_thread(open_exact_path, updated.get("source"))
+    return {"status": "approved", "draft": updated, "opened": opened, "recommended_task": reply_task(updated, opened)}
 
 
 @router.patch("/drafts/{draft_id}")

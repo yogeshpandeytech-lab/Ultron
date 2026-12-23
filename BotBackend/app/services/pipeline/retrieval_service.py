@@ -66,7 +66,7 @@ class RetrievalService:
             limit=settings.RETRIEVAL_TOP_K_LIMIT,
             prefetch_limit=settings.PREFETCH_LIMIT
         )
-        logger.debug(f"Retrieved {len(points)} points for query: {q}")
+        logger.debug("Retrieved %d points", len(points))  # never the query text
         return points
 
     def _dedupe_and_sort(self, points) -> list[dict]:

@@ -34,6 +34,37 @@ def _normalize_tokens(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2}
 
 
+# Meaning-based match between a task and a rule (BGE-M3, the model RAG already uses; it understands Hindi, Hinglish
+# and English, so "gaana chalao" ranks a rule about songs first). It only orders the rules, it never drops one:
+# on the owner's real rules the scores sit between 0.27 and 0.43, and general rules ("before any task...") score low
+# for every task while still applying to it.
+
+
+def _relevance(goal: str, rules: list[str]) -> tuple[list[float | None], bool]:
+    """Score each rule 0..1 against the goal. Uses the embedding model only if the backend already loaded it
+    (never loads 2 GB just for this); otherwise counts shared words. Returns (scores, by_meaning).
+    A score of None means there is no goal to compare with."""
+    if not goal.strip() or not rules:
+        return [None] * len(rules), False
+    try:
+        from app.core import embedding_model
+
+        embedder = embedding_model._embedder
+        if embedder is not None:
+            goal_vec = embedder.embed_query(goal)["dense"]
+            rule_vecs = [embedder.embed_query(r)["dense"] for r in rules]  # cached per rule text
+            return [float(sum(a * b for a, b in zip(goal_vec, vec))) for vec in rule_vecs], True
+    except Exception:
+        pass
+    goal_tokens = _normalize_tokens(goal)
+    scores: list[float | None] = []
+    for rule in rules:
+        rule_tokens = _normalize_tokens(rule)
+        shared = len(goal_tokens & rule_tokens)
+        scores.append(shared / max(1, min(len(goal_tokens), len(rule_tokens))) if goal_tokens else None)
+    return scores, False
+
+
 class OperatorRulesService:
     """Manages persistent owner behavioral rules and auto-learns from interactions."""
 
@@ -149,15 +180,34 @@ class OperatorRulesService:
             active=True,
         )
 
-    def format_rules_for_prompt(self, max_rules: int = 20) -> str:
-        active = self.list_rules(active_only=True)[-max_rules:]
+    def format_rules_for_prompt(self, goal: str = "", max_chars: int = 1500, max_rule_chars: int = 220) -> str:
+        """Active rules for a task prompt, kept small so they never crowd out the task itself.
+
+        Rules the owner wrote by hand come first. Learned rules follow, the ones closest in meaning to this goal
+        first. Each rule is cut to max_rule_chars and the whole block to max_chars.
+        """
+        active = self.list_rules(active_only=True)
         if not active:
             return ""
-        lines = ["OWNER-LEARNED BEHAVIORAL RULES (ALWAYS FOLLOW):"]
-        for idx, r in enumerate(active, start=1):
-            lines.append(f"{idx}. [{r.get('category', 'general')}] {r['rule']}")
-        return "\n".join(lines)
+        scores, _by_meaning = _relevance(goal, [str(r.get("rule") or "") for r in active])
+        ranked = []
+        for rule, score in zip(active, scores):
+            by_owner = str(rule.get("learned_from") or "").startswith("manual")
+            ranked.append((0 if by_owner else 1, -(score or 0.0), rule))
+        ranked.sort(key=lambda item: item[:2])
 
+        lines = ["Owner's standing rules (follow them):"]
+        used = len(lines[0])
+        for _, _, rule in ranked:
+            text = " ".join(str(rule["rule"]).split())
+            if len(text) > max_rule_chars:
+                text = text[: max_rule_chars - 3].rstrip() + "..."
+            line = f"- {text}"
+            if used + len(line) + 1 > max_chars:
+                break
+            lines.append(line)
+            used += len(line) + 1
+        return "\n".join(lines) if len(lines) > 1 else ""
 
 _singleton: OperatorRulesService | None = None
 

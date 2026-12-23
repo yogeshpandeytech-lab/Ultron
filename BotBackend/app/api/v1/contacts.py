@@ -224,6 +224,22 @@ async def list_contacts(
     return response_list
 
 
+class SuggestionAnswer(BaseModel):
+    save: bool
+
+
+@router.post("/suggestion")
+async def answer_contact_suggestion(
+    payload: SuggestionAnswer,
+    current_user: dict = Depends(require_role("user", "admin")),
+) -> dict:
+    """Save / Skip buttons for ULTRON's "save as contact?" question (contact_learner)."""
+    from app.services.contact_learner import answer_contact_question
+
+    reply = await answer_contact_question(str(current_user["user_id"]), payload.save)
+    return {"answered": reply is not None, "text": reply or "No contact question is open."}
+
+
 @router.get("/upcoming", response_model=list[UpcomingDateResponse])
 async def get_upcoming_dates(
     db: DbDep,

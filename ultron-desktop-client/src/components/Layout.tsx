@@ -10,6 +10,7 @@ import { PresenceWatcher } from "./PresenceWatcher";
 import { TaskPromptModal } from "./TaskPromptModal";
 import { BRAND } from "../lib/brand";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { ReviewBell } from "./ReviewBell";
 
 const NAV: { to: string; label: string; icon: IconName; admin?: boolean }[] = [
   { to: "/", label: "Home", icon: "home" },
@@ -106,8 +107,20 @@ export function Layout() {
             {nexus.task.status === "stopped" && (
               <span className="task-indicator stopped">⏹ Automation Stopped</span>
             )}
+            {nexus.contactQuestion && (
+              <span className="task-indicator contact-question" role="alert">
+                👤 {nexus.contactQuestion.question}{" "}
+                <button type="button" className="primary" onClick={() => nexus.answerContactQuestion(true)}>
+                  Save
+                </button>{" "}
+                <button type="button" className="ghost" onClick={() => nexus.answerContactQuestion(false)}>
+                  Skip
+                </button>
+              </span>
+            )}
           </div>
           <div className="app-header-right" style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <ReviewBell />
             {user?.role === "admin" && (
               <button
                 className="ghost"

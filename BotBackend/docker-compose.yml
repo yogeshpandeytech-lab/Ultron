@@ -4,7 +4,11 @@ services:
     container_name: jarvis_redis
     ports:
       - "127.0.0.1:6379:6379"
-    command: ["redis-server", "--save", "", "--appendonly", "no", "--requirepass", "${REDIS_PASSWORD}"]
+    # Data is kept on disk (a snapshot each minute plus the append-only log) so ULTRON's live memory
+    # survives a Redis or Docker restart.
+    command: ["redis-server", "--save", "60 1", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD}"]
+    volumes:
+      - redis_data:/data
     restart: unless-stopped
 
   qdrant:
@@ -17,3 +21,6 @@ services:
     environment:
       QDRANT__SERVICE__API_KEY: "${QDRANT_API_KEY}"
     restart: unless-stopped
+
+volumes:
+  redis_data:

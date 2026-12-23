@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useSearchParams } from "react-router-dom";
 import { pingServer, changePassword } from "../api/auth";
 import { CONFIG } from "../config";
 import { useAuth } from "../AuthContext";
@@ -14,6 +15,8 @@ import {
 import { Icon } from "../components/Icon";
 import { Modal } from "../components/Modal";
 import { useToast } from "../components/Toast";
+import { LearnedRulesCard } from "../components/LearnedRulesCard";
+import { GoogleAccountCard } from "../components/GoogleAccountCard";
 import { getPrivacySettings, type AllowlistEntry } from "../desktop/uiScan";
 import { storePrivacyLists, syncPrivacyLists, type PrivacyLists } from "../api/privacy";
 import {
@@ -119,7 +122,7 @@ import {
   type SwarmRunResult,
 } from "../api/swarmGovernor";
 
-type SettingsTab = "general" | "security" | "privacy" | "persona" | "models" | "env" | "mcp" | "swarm";
+type SettingsTab = "general" | "security" | "privacy" | "persona" | "models" | "env" | "mcp" | "google" | "swarm";
 
 const NICKNAME_REGEX = /^[a-zA-Z0-9 ]{1,32}$/;
 
@@ -135,7 +138,13 @@ export function Settings() {
   const { user } = useAuth();
   const toast = useToast();
   const isAdmin = user?.role === "admin";
+  // A clicked toast can open "/settings?tab=models".
+  const [searchParams] = useSearchParams();
   const [tab, setTab] = useState<SettingsTab>("general");
+  useEffect(() => {
+    const wanted = searchParams.get("tab") as SettingsTab | null;
+    if (wanted) setTab(wanted);
+  }, [searchParams]);
   const tabRefs = useRef<Partial<Record<SettingsTab, HTMLButtonElement | null>>>({});
 
   // General settings state
@@ -443,7 +452,7 @@ export function Settings() {
   }, [isAdmin]);
 
   useEffect(() => {
-    if (!isAdmin && (tab === "models" || tab === "env" || tab === "mcp" || tab === "swarm")) {
+    if (!isAdmin && (tab === "models" || tab === "env" || tab === "mcp" || tab === "google" || tab === "swarm")) {
       setTab("general");
       return;
     }
@@ -487,6 +496,7 @@ export function Settings() {
           { id: "models" as const, label: "Models & Priority" },
           { id: "env" as const, label: "Environment (.env)" },
           { id: "mcp" as const, label: "MCP Hub" },
+          { id: "google" as const, label: "Google account" },
           { id: "swarm" as const, label: "AI Swarm & Governor" },
         ]
       : []),
@@ -1767,6 +1777,8 @@ export function Settings() {
               </div>
             )}
           </div>
+
+          <LearnedRulesCard />
 
           <div className="card">
             <h3>Account</h3>
@@ -3409,6 +3421,12 @@ export function Settings() {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {tab === "google" && isAdmin && (
+        <div className="admin-config-stack">
+          <GoogleAccountCard />
         </div>
       )}
 

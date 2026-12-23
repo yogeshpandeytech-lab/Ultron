@@ -94,6 +94,7 @@ async def test_handle_audio_runs_stt_chat_tts_pipeline_and_sends_wav():
             conversation_id="conv-1",
             query="hello nexus",
             db=mock_db,
+            reply_is_spoken=True,
         )
 
         # TTS called with answer

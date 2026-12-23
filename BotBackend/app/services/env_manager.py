@@ -215,6 +215,7 @@ KEY_TO_CATEGORY: dict[str, str] = {
     # general
     "PROJECT_NAME": "general",
     "ASSISTANT_NAME": "general",
+    "OWNER_FULL_NAME": "general",
     "PROJECT_SLUG": "general",
     "APP_VERSION": "general",
     "ENVIRONMENT": "general",

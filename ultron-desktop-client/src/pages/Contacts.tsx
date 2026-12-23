@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   listContacts,
   getUpcomingDates,
@@ -33,7 +34,13 @@ export function Contacts() {
   const [contacts, setContacts] = useState<ContactItem[]>([]);
   const [upcoming, setUpcoming] = useState<UpcomingDateItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState("");
+  // A clicked toast can open "/contacts?search=<name>".
+  const [searchParams] = useSearchParams();
+  const [search, setSearch] = useState(() => searchParams.get("search") ?? "");
+  useEffect(() => {
+    const wanted = searchParams.get("search");
+    if (wanted !== null) setSearch(wanted);
+  }, [searchParams]);
   const [tab, setTab] = useState<"contacts" | "upcoming">("contacts");
 
   // Vault state
